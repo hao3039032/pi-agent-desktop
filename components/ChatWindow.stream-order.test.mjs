@@ -48,7 +48,7 @@ function render(messages) {
     visibleRefIndexByMessage: new Map(), messageRefs: { current: [] },
     TurnImageOwner: "TurnImageOwner", ProcessDetailsGroup: "ProcessDetailsGroup",
     TurnImageTargetContext: { Provider: "ImageContext" }, MessageView: "MessageView",
-    getTurnWrittenFiles: () => [], messageCwd: "/sandbox", t: (s) => s,
+    getTurnWrittenFiles: () => [], turnChangesByAnchor: new Map(), messageCwd: "/sandbox", t: (s) => s,
     hasStreamingContent: true, modelNames: {}, openFile: () => {}, onOpenSession: () => {},
   };
   return new Function(...Object.keys(env), compiled)(...Object.values(env));

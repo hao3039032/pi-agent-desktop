@@ -16,6 +16,11 @@ import type { FileIndexEntry } from "@/lib/file-fuzzy";
 import { uploadFiles, type DroppedItem, type UploadConflictStrategy, type UploadError, type UploadResponse } from "@/lib/file-upload-client";
 import { droppedItems } from "@/hooks/useDragDrop";
 import { buildSearchTree, type SearchTreeNode } from "@/lib/search-tree";
+import type { FileChangeIntent } from "@/lib/file-viewer-state";
+import type { TurnChangeSummary } from "@/lib/file-changes/types";
+import { ChangedFilesTree, type ChangedFileItem } from "./ChangedFilesTree";
+import { AppSelect } from "./AppSelect";
+import type { TurnChangeList } from "@/lib/file-changes/types";
 import type { FileTreeHiddenReason } from "@/lib/file-tree-visibility";
 import { useI18n } from "@/hooks/useI18n";
 import { APP_PREF_KEYS, getPref, setPref } from "@/lib/app-prefs";
@@ -62,6 +67,12 @@ interface Props {
   onFileSearchOpenChange?: (open: boolean) => void;
   /** Also list what Git ignores, dimmed (the explorer bar's switch). */
   showHidden?: boolean;
+  /**
+   * The selected conversation's change list, for the changed-files navigation's
+   * "turn" scope. The Git scope (the working tree against HEAD) and one turn's
+   * scope are shown one at a time and never blended.
+   */
+  turnChanges?: { sessionId: string; leafId: string | null; turns: TurnChangeList[] } | null;
 }
 
 export interface FileExplorerHandle {
@@ -132,15 +143,6 @@ async function fetchGitStatus(cwd: string): Promise<GitStatusResponse> {
   return res.json() as Promise<GitStatusResponse>;
 }
 
-const GIT_STATUS_KEYS: Record<GitFileStatusKind, string> = {
-  modified: "files.modified",
-  added: "files.added",
-  deleted: "files.deleted",
-  renamed: "files.renamed",
-  untracked: "files.untracked",
-  conflict: "files.conflict",
-};
-
 const GIT_STATUS_COLORS: Record<GitFileStatusKind, string> = {
   modified: "#d6a84b",
   added: "var(--success)",
@@ -148,6 +150,15 @@ const GIT_STATUS_COLORS: Record<GitFileStatusKind, string> = {
   renamed: "#60a5fa",
   untracked: "var(--success)",
   conflict: "var(--danger)",
+};
+
+const GIT_STATUS_KEYS: Record<GitFileStatusKind, string> = {
+  modified: "files.modified",
+  added: "files.added",
+  deleted: "files.deleted",
+  renamed: "files.renamed",
+  untracked: "files.untracked",
+  conflict: "files.conflict",
 };
 
 function GitStatusBadge({ status, t }: { status: GitFileStatus; t: Translate }) {
@@ -628,7 +639,7 @@ export function TreeNode({
   );
 }
 
-type OpenFileOptions = { sourceSessionId?: string | null; modeHint?: "diff" };
+type OpenFileOptions = { sourceSessionId?: string | null; modeHint?: "diff" | "source"; change?: FileChangeIntent };
 
 type OpenFileHandler = (filePath: string, fileName: string, options?: OpenFileOptions) => void;
 
@@ -756,133 +767,72 @@ function ChangeRow({
 }
 
 type ChangesViewMode = "list" | "tree";
+type ChangesScope = "git" | "turn";
 
-function loadChangesViewMode(): ChangesViewMode {
-  return getPref(APP_PREF_KEYS.changesViewMode) === "tree" ? "tree" : "list";
-}
+const TURN_STATUS_CLASS: Record<TurnChangeSummary["status"], string> = {
+  added: "is-added", modified: "is-modified", deleted: "is-deleted", renamed: "is-renamed", unchanged: "is-unchanged",
+  binary: "is-unavailable", oversize: "is-unavailable", unavailable: "is-unavailable", partial: "is-partial", "post-only": "is-partial",
+};
 
-function ChangesFolderRow({
-  node,
-  depth,
-  open,
-  onToggle,
-}: {
-  node: SearchTreeNode;
-  depth: number;
-  open: boolean;
-  onToggle: (path: string, open: boolean) => void;
-}) {
-  const [hovered, setHovered] = useState(false);
-  return (
-    <div
-      role="button"
-      aria-expanded={open}
-      onClick={() => onToggle(node.path, !open)}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      title={node.path}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 4,
-        paddingLeft: 8 + depth * 14,
-        paddingRight: 8,
-        height: 24,
-        cursor: "pointer",
-        background: hovered ? "var(--bg-hover)" : "transparent",
-        borderRadius: "var(--radius-xs)",
-        userSelect: "none",
-      }}
-    >
-      <svg
-        width="10" height="10" viewBox="0 0 10 10" fill="none"
-        stroke="var(--text-dim)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"
-        style={{ flexShrink: 0, transform: open ? "rotate(90deg)" : "none", transition: "transform 0.1s" }}
-        aria-hidden="true"
-      >
-        <polyline points="3 2 7 5 3 8" />
-      </svg>
-      <span style={{ flexShrink: 0, display: "flex", alignItems: "center" }}>
-        <FolderIcon size={14} open={open} />
-      </span>
-      <span
-        style={{
-          fontSize: "var(--fs-caption)",
-          color: "var(--text)",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap",
-          flex: 1,
-        }}
-      >
-        {node.name}
-      </span>
-    </div>
-  );
-}
-
-function ChangesTreeRows({
-  nodes,
-  depth,
-  cwd,
-  statusByPath,
-  collapsedPaths,
-  onToggleExpanded,
-  onOpenFile,
-  onAtMention,
-  t,
-}: {
-  nodes: SearchTreeNode[];
-  depth: number;
+/**
+ * A flat row of the turn scope: the capture's status and net counts on the
+ * row, no Git letter (the file may be clean against HEAD now); a click opens
+ * that turn's change.
+ */
+function TurnChangeRow({ item, cwd, intent, onOpenFile, onAtMention, t }: {
+  item: ChangedFileItem;
   cwd: string;
-  statusByPath: Map<string, GitFileStatus>;
-  collapsedPaths: Set<string>;
-  onToggleExpanded: (path: string, open: boolean) => void;
+  intent: FileChangeIntent | null;
   onOpenFile: OpenFileHandler;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
   t: Translate;
 }) {
+  const [hovered, setHovered] = useState(false);
+  const name = getFileName(item.path);
+  const rel = getRelativeFilePath(item.path, cwd);
+  const status = item.change?.status ?? "unavailable";
   return (
-    <>
-      {nodes.map((node) => {
-        if (node.isDir) {
-          const open = !collapsedPaths.has(node.path);
-          return (
-            <div key={`dir:${node.path}`}>
-              <ChangesFolderRow node={node} depth={depth} open={open} onToggle={onToggleExpanded} />
-              {open && (
-                <ChangesTreeRows
-                  nodes={node.children}
-                  depth={depth + 1}
-                  cwd={cwd}
-                  statusByPath={statusByPath}
-                  collapsedPaths={collapsedPaths}
-                  onToggleExpanded={onToggleExpanded}
-                  onOpenFile={onOpenFile}
-                  onAtMention={onAtMention}
-                  t={t}
-                />
-              )}
-            </div>
-          );
-        }
-        const status = statusByPath.get(node.path);
-        if (!status) return null;
-        return (
-          <ChangeRow
-            key={status.filePath}
-            status={status}
-            cwd={cwd}
-            onOpenFile={onOpenFile}
-            onAtMention={onAtMention}
-            t={t}
-            depth={depth}
-            treeMode
-          />
-        );
-      })}
-    </>
+    <div
+      data-turn-change={status}
+      onClick={() => onOpenFile(item.path, name, intent && item.change ? { change: intent } : { modeHint: "diff" })}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      title={item.path}
+      className="turn-change-row"
+      style={{ position: "relative" }}
+    >
+      <span className={`turn-files-status ${TURN_STATUS_CLASS[status]}`}>{t(`fileChange.status.${status}`)}</span>
+      <span style={{ flexShrink: 0, display: "flex", alignItems: "center", opacity: 0.85 }}>{getFileIcon(name, 13)}</span>
+      <span style={{ fontSize: "var(--fs-caption)", color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
+        {rel}
+      </span>
+      {item.change?.flags.includes("detected") && <span className="turn-files-flag">{t("fileChange.flag.detected")}</span>}
+      {item.change && (item.change.added > 0 || item.change.removed > 0) && (
+        <span className="turn-files-stats">
+          <span className="turn-files-added">+{item.change.added}</span>
+          <span className="turn-files-removed">−{item.change.removed}</span>
+        </span>
+      )}
+      {onAtMention && hovered && (
+        <button
+          onClick={(e) => { e.stopPropagation(); onAtMention(rel, false); }}
+          title={t("files.insertPath")}
+          style={{
+            position: "absolute", right: 4, top: "50%", transform: "translateY(-50%)", display: "flex", alignItems: "center", justifyContent: "center", gap: 4,
+            padding: "0 8px", height: 20, background: "var(--bg-panel)", border: "var(--hairline) solid var(--border)", borderRadius: "var(--radius-xs)",
+            color: "var(--accent)", cursor: "pointer", fontSize: "var(--fs-micro)", fontWeight: "var(--fw-semibold)", whiteSpace: "nowrap",
+          }}
+        >
+          <MentionIcon />
+          {t("files.mention")}
+        </button>
+      )}
+    </div>
   );
+}
+
+function loadChangesViewMode(): ChangesViewMode {
+  return getPref(APP_PREF_KEYS.changesViewMode) === "tree" ? "tree" : "list";
 }
 
 function ChangesViewToggleIcon({ mode }: { mode: ChangesViewMode }) {
@@ -918,6 +868,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   fileSearchOpen = false,
   onFileSearchOpenChange,
   showHidden = false,
+  turnChanges = null,
 }, ref) {
   const { t } = useI18n();
   const [roots, setRoots] = useState<FileNode[]>([]);
@@ -930,8 +881,6 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   const [gitLineStats, setGitLineStats] = useState({ additions: 0, deletions: 0 });
   // F2: the changes as a flat list or a folder tree, remembered per browser.
   const [changesViewMode, setChangesViewMode] = useState<ChangesViewMode>("list");
-  // Folders stay open unless collapsed here, so a refresh or a newly changed folder never folds them.
-  const [collapsedChangeDirs, setCollapsedChangeDirs] = useState<Set<string>>(() => new Set());
   const [uploadPhase, setUploadPhase] = useState<UploadPhase>("idle");
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -1200,18 +1149,27 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     setChangesViewMode(loadChangesViewMode());
   }, []);
 
-  const changesByRelativePath = useMemo(() => new Map(gitFiles.map((status) => [
-    normalizeFilePathSlashes(getRelativeFilePath(status.filePath, cwd)).replace(/^\/+/, ""),
-    status,
-  ])), [cwd, gitFiles]);
-  const changesTree = useMemo(() => buildSearchTree([...changesByRelativePath.keys()]), [changesByRelativePath]);
-
-  const handleToggleChangesExpanded = useCallback((path: string, open: boolean) => {
-    setCollapsedChangeDirs((prev) => {
-      const next = new Set(prev);
-      if (open) next.delete(path); else next.add(path);
-      return next;
-    });
+  // Two scopes, one at a time: the working tree against HEAD (the default,
+  // as the Git list always was) or one displayed turn of the selected
+  // conversation, chosen explicitly. A Git row opens the HEAD comparison; a
+  // turn's row opens that turn's change. The same file in both scopes is two
+  // rows in two lists, never one row with two meanings.
+  const [changesScope, setChangesScope] = useState<ChangesScope>(() => (getPref(APP_PREF_KEYS.changesScope) === "turn" ? "turn" : "git"));
+  const [turnPick, setTurnPick] = useState<string>("");
+  const turnsWithChanges = useMemo(() => (turnChanges?.turns ?? []).filter((turn) => turn.changes.length > 0), [turnChanges]);
+  const selectedTurn = turnsWithChanges.find((turn) => turn.anchorEntryId === turnPick) ?? turnsWithChanges.at(-1) ?? null;
+  const scopeIntent: FileChangeIntent | null = selectedTurn && turnChanges
+    ? { sessionId: turnChanges.sessionId, anchorEntryId: selectedTurn.anchorEntryId, leafId: turnChanges.leafId }
+    : null;
+  const gitItems = useMemo<ChangedFileItem[]>(() => gitFiles.map((status) => ({ path: status.filePath, status: status.status })), [gitFiles]);
+  const turnItems = useMemo<ChangedFileItem[]>(() => (selectedTurn ? selectedTurn.changes.map((change) => ({ path: change.path, status: null, change })) : []), [selectedTurn]);
+  const changedItems = changesScope === "git" ? gitItems : turnItems;
+  const scopeAdditions = changesScope === "git" ? gitLineStats.additions : turnItems.reduce((sum, item) => sum + (item.change?.added ?? 0), 0);
+  const scopeDeletions = changesScope === "git" ? gitLineStats.deletions : turnItems.reduce((sum, item) => sum + (item.change?.removed ?? 0), 0);
+  const scopeReachable = gitItems.length > 0 || turnsWithChanges.length > 0;
+  const handleChangesScope = useCallback((next: ChangesScope) => {
+    setChangesScope(next);
+    setPref(APP_PREF_KEYS.changesScope, next);
   }, []);
 
   const handleChangesViewModeToggle = useCallback(() => {
@@ -1488,21 +1446,29 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       </div>
       )}
 
-      {!changesCollapsed && gitFiles.length > 0 && (
+      {!changesCollapsed && scopeReachable && (
         <div style={{ padding: "0 4px 2px" }}>
           <div
             aria-label={t("files.changeStats", {
-              count: gitFiles.length,
-              additions: gitLineStats.additions,
-              deletions: gitLineStats.deletions,
+              count: changedItems.length,
+              additions: scopeAdditions,
+              deletions: scopeDeletions,
             })}
             style={{ display: "flex", alignItems: "center", gap: 6, height: 24, padding: "0 6px 0 10px", fontSize: "var(--fs-caption)" }}
           >
             <span style={{ color: "var(--text-dim)" }}>
-              {t("files.changedCount", { count: gitFiles.length })}
+              {changesScope === "git"
+                ? t("files.changedCount", { count: gitItems.length })
+                : selectedTurn
+                  ? t("changedFiles.turnLabel", { index: (turnChanges?.turns.indexOf(selectedTurn) ?? 0) + 1, count: selectedTurn.changes.length })
+                  : t("changedFiles.noTurns")}
             </span>
-            <span style={{ color: GIT_STATUS_COLORS.added, fontFamily: "var(--font-mono)" }}>+{gitLineStats.additions}</span>
-            <span style={{ color: GIT_STATUS_COLORS.deleted, fontFamily: "var(--font-mono)" }}>-{gitLineStats.deletions}</span>
+            {(scopeAdditions > 0 || scopeDeletions > 0) && (
+              <>
+                <span style={{ color: GIT_STATUS_COLORS.added, fontFamily: "var(--font-mono)" }}>+{scopeAdditions}</span>
+                <span style={{ color: GIT_STATUS_COLORS.deleted, fontFamily: "var(--font-mono)" }}>-{scopeDeletions}</span>
+              </>
+            )}
             <span style={{ flex: 1 }} />
             <button
               type="button"
@@ -1515,19 +1481,50 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
               <ChangesViewToggleIcon mode={changesViewMode} />
             </button>
           </div>
-          {changesViewMode === "tree" ? (
-            <ChangesTreeRows
-              nodes={changesTree}
-              depth={0}
+          <div className="file-changes-scope-row">
+            <div className="file-changes-scope file-viewer-mode-switch" role="group" aria-label={t("changedFiles.scope")}>
+              <button
+                type="button"
+                className="file-viewer-mode-button"
+                aria-pressed={changesScope === "git"}
+                onClick={() => handleChangesScope("git")}
+              >
+                {t("changedFiles.scope.git")}
+              </button>
+              <button
+                type="button"
+                className="file-viewer-mode-button"
+                aria-pressed={changesScope === "turn"}
+                onClick={() => handleChangesScope("turn")}
+                disabled={turnsWithChanges.length === 0}
+              >
+                {t("changedFiles.scope.turn")}
+              </button>
+            </div>
+            {changesScope === "turn" && turnsWithChanges.length > 0 && (
+              <AppSelect
+                className="file-changes-turn-pick"
+                aria-label={t("changedFiles.scope.turnPick")}
+                value={selectedTurn?.anchorEntryId ?? ""}
+                onValueChange={setTurnPick}
+                options={turnsWithChanges.map((turn) => ({
+                  value: turn.anchorEntryId,
+                  label: t("changedFiles.turnLabel", { index: (turnChanges?.turns.indexOf(turn) ?? 0) + 1, count: turn.changes.length }),
+                }))}
+              />
+            )}
+          </div>
+          {changedItems.length === 0 ? (
+            <div className="file-changes-scope-empty">{changesScope === "git" ? t("i18n.noChanges") : t("changedFiles.noTurns")}</div>
+          ) : changesViewMode === "tree" ? (
+            <ChangedFilesTree
               cwd={cwd}
-              statusByPath={changesByRelativePath}
-              collapsedPaths={collapsedChangeDirs}
-              onToggleExpanded={handleToggleChangesExpanded}
+              items={changedItems}
+              intent={changesScope === "turn" ? scopeIntent : null}
               onOpenFile={onOpenFile}
               onAtMention={onAtMention}
-              t={t}
             />
-          ) : (
+          ) : changesScope === "git" ? (
             gitFiles.map((status) => (
               <ChangeRow
                 key={status.filePath}
@@ -1538,11 +1535,23 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
                 t={t}
               />
             ))
+          ) : (
+            turnItems.map((item) => (
+              <TurnChangeRow
+                key={item.path}
+                item={item}
+                cwd={cwd}
+                intent={scopeIntent}
+                onOpenFile={onOpenFile}
+                onAtMention={onAtMention}
+                t={t}
+              />
+            ))
           )}
         </div>
       )}
 
-      {(changesCollapsed || gitFiles.length === 0) && (!fileSearchOpen || !hasSearchQuery) && (
+      {(changesCollapsed || !scopeReachable) && (!fileSearchOpen || !hasSearchQuery) && (
         <div style={{ padding: "2px 4px" }}>
           {loading ? (
             <div className="file-tree-loading" role="status" aria-label={t("files.loading")}>

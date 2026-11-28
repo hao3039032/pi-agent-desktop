@@ -24,19 +24,25 @@ import { parseFrontmatter } from "@/lib/frontmatter";
 import { markdownPreviewRehypePlugins, markdownPreviewRemarkPlugins, markdownUrlTransform, normalizeDisplayMath } from "@/lib/markdown";
 import { CodeBlock, MermaidBlock } from "./MermaidBlock";
 import { FrontmatterCard } from "./FrontmatterCard";
-import { diffGapLabel, parseUnifiedPatch } from "@/lib/patch";
 import type { GitFileDiffResponse } from "@/lib/git-types";
 import { getFileIcon } from "./FileIcons";
 import { useI18n } from "@/hooks/useI18n";
+import { useTheme } from "@/hooks/useTheme";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { usePanelDiffStyle } from "@/hooks/useDiffViewMode";
 import { getDesktopPlatform } from "@/lib/desktop-window";
 import { revealLabelKey } from "@/lib/file-context-menu";
 import { appNotify } from "@/lib/notification-store";
 import {
   resolveInitialFileDisplayMode,
   resolveInitialWrapLines,
+  type FileChangeIntent,
   type FileViewerDisplayMode as DisplayMode,
   type FileViewerState,
 } from "@/lib/file-viewer-state";
+import type { NetChangeFlag, TurnChangeDetail } from "@/lib/file-changes/types";
+import { FileChangeDiff, type FileChangeDiffInput } from "./FileChangeDiff";
+import type { FileChangeNavigation } from "./FileChangeDiffImpl";
 
 export type { FileViewerState } from "@/lib/file-viewer-state";
 
@@ -44,7 +50,7 @@ interface Props {
   filePath: string;
   cwd?: string;
   sourceSessionId?: string | null;
-  onOpenFile?: (filePath: string, page?: number) => void;
+  onOpenFile?: (filePath: string, page?: number, options?: { modeHint?: "preview" }) => void;
   onMentionLines?: (relativePath: string, startLine: number, endLine: number) => void;
   /** Insert this file's relative path into the chat input (@ mention). */
   onAtMention?: (relativePath: string, isDir: boolean) => void;
@@ -55,6 +61,8 @@ interface Props {
   initialState?: FileViewerState;
   onStateChange?: (state: FileViewerState) => void;
   watchEnabled?: boolean;
+  /** Show this turn's change to the file (snapshots) as the default mode, beside Source and the HEAD diff. */
+  changeIntent?: FileChangeIntent;
 }
 
 interface FileData {
@@ -68,10 +76,11 @@ interface FileData {
 }
 
 const SOURCE_HIGHLIGHT_MAX_LINES = 1_000;
-const DISPLAY_MODE_LABELS: Record<DisplayMode, string> = {
-  source: "Source",
-  preview: "Preview",
-  diff: "Diff",
+const DISPLAY_MODE_LABEL_KEYS: Record<DisplayMode, string> = {
+  source: "files.viewMode.source",
+  preview: "files.viewMode.preview",
+  diff: "files.viewMode.diff",
+  change: "files.viewMode.change",
 };
 
 const FILE_CODE_STYLE: CSSProperties = {
@@ -383,199 +392,386 @@ function FileViewerToolbar({
   );
 }
 
-type DiffLine = {
-  type: "unchanged" | "removed" | "added";
-  text: string;
-  oldLineNo: number | null;
-  newLineNo: number | null;
-} | {
-  // Unchanged lines the diff leaves out between two hunks; null when it carries no numbers.
-  type: "gap";
-  count: number | null;
-};
-type DiffTextLine = Exclude<DiffLine, { type: "gap" }>;
-
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function diffLines(patch: string): DiffLine[] {
-  const files = parseUnifiedPatch(patch);
-  if (!files) return [];
-
-  return files.flatMap((file) => file.rows.flatMap((row): DiffLine[] => {
-    if (row.type === "hunk") return [];
-    if (row.type === "gap") return [{ type: "gap", count: row.count }];
-    if (row.left.type === "context" && row.right.type === "context") {
-      return [{
-        type: "unchanged",
-        text: row.right.text,
-        oldLineNo: row.left.lineNo,
-        newLineNo: row.right.lineNo,
-      }];
-    }
-
-    const lines: DiffLine[] = [];
-    if (row.left.type === "removed") {
-      lines.push({
-        type: "removed",
-        text: row.left.text,
-        oldLineNo: row.left.lineNo,
-        newLineNo: null,
-      });
-    }
-    if (row.right.type === "added") {
-      lines.push({
-        type: "added",
-        text: row.right.text,
-        oldLineNo: null,
-        newLineNo: row.right.lineNo,
-      });
-    }
-    return lines;
-  }));
+/**
+ * One path's change over a displayed turn, from the sidecar the capture
+ * wrote: the pre/post snapshots parsed by @pierre/diffs, or the explicit
+ * reason no diff exists (interrupted, binary, out of scope, never captured).
+ * The text shown is history and never follows the disk: the Source mode is
+ * the file as it is now, this is the file as the turn left it.
+ */
+/** What the change view knows about one turn's change of one file. Exported with `ChangeBody` for the fixture that mounts it directly. */
+export interface ChangeViewData {
+  detail: TurnChangeDetail | null;
+  loading: boolean;
+  error: string | null;
+  /** Why there is no detail: `not-recorded` (nothing captured for this turn and path), or the turn is not on the branch the tab names. */
+  missing?: "not-recorded" | "off-branch";
+  /** Asks for the change again after a failure. */
+  retry?: () => void;
 }
 
-function DiffView({ patch }: { patch: string }) {
+/** How long a change request may take before the reader is told it timed out. Read per request; a test may shorten it through the global. */
+function changeDetailDeadlineMs(): number {
+  return Number((globalThis as unknown as { __PI_WEB_FILE_CHANGE_DEADLINE_MS__?: number }).__PI_WEB_FILE_CHANGE_DEADLINE_MS__) || 20_000;
+}
+
+function useTurnChangeDetail(intent: FileChangeIntent | undefined, filePath: string): ChangeViewData & { retry?: () => void } {
   const { t } = useI18n();
-  const diff = diffLines(patch);
-
-  const hasChanges = diff.some((l) => l.type === "removed" || l.type === "added");
-  if (!hasChanges) {
-    return (
-      <div style={{ padding: "12px 16px", fontSize: "var(--fs-caption)", color: "var(--text-dim)", fontFamily: "var(--font-mono)" }}>
-        {t("i18n.noChanges")}
-      </div>
-    );
-  }
-
-  // Render with context: show 3 lines around each change, collapse the rest
-  const CONTEXT = 3;
-  const changed = new Set(diff.flatMap((l, i) => (l.type === "removed" || l.type === "added" ? [i] : [])));
-  const visible = new Set<number>();
-  for (const ci of changed) {
-    for (let j = Math.max(0, ci - CONTEXT); j <= Math.min(diff.length - 1, ci + CONTEXT); j++) {
-      visible.add(j);
+  // The effect only re-runs for a new question; the translation is read through a ref.
+  const tRef = useRef(t);
+  tRef.current = t;
+  const [detail, setDetail] = useState<TurnChangeDetail | null>(null);
+  const [loading, setLoading] = useState(Boolean(intent));
+  const [error, setError] = useState<string | null>(null);
+  // Why there is no detail: `not-recorded` (nothing captured for this turn and path), or the turn is not on the branch the tab names.
+  const [missing, setMissing] = useState<ChangeViewData["missing"]>(undefined);
+  // A failed request can be asked again; the token only has to change.
+  const [retryToken, setRetryToken] = useState(0);
+  useEffect(() => {
+    if (!intent) {
+      setDetail(null);
+      setLoading(false);
+      setError(null);
+      setMissing(undefined);
+      return;
     }
-  }
+    const params = new URLSearchParams({ anchor: intent.anchorEntryId, path: filePath });
+    if (intent.leafId) params.set("leaf", intent.leafId);
+    const controller = new AbortController();
+    // Two ways a request stops early: the deadline (the reader must be told,
+    // and the view must stop loading) or the question changed / the viewer went
+    // away (nothing to say). A stale detail is never left standing as if it
+    // were the answer to the new question.
+    let timedOut = false;
+    setLoading(true);
+    setError(null);
+    setMissing(undefined);
+    setDetail(null);
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, changeDetailDeadlineMs());
+    fetch(`/api/sessions/${encodeURIComponent(intent.sessionId)}/file-changes/detail?${params.toString()}`, { signal: controller.signal })
+      .then(async (response) => {
+        if (controller.signal.aborted) return;
+        const body = await response.json().catch(() => ({})) as TurnChangeDetail & { error?: string; code?: string };
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          // A 404 is an answer, not an outage: the turn has no record of this
+          // path, or is not on the branch the tab names.
+          if (response.status === 404) setMissing(body.code === "unknown-leaf" || body.code === "branch-empty" ? "off-branch" : "not-recorded");
+          else setError(body.error ?? `HTTP ${response.status}`);
+          return;
+        }
+        setDetail(body);
+      })
+      .catch((cause) => {
+        if (controller.signal.aborted && !timedOut) return;
+        setError(timedOut ? tRef.current("fileChange.loadTimeout") : String(cause));
+      })
+      .finally(() => {
+        clearTimeout(deadline);
+        if (timedOut || !controller.signal.aborted) setLoading(false);
+      });
+    return () => {
+      clearTimeout(deadline);
+      controller.abort();
+    };
+  }, [intent, filePath, retryToken]);
+  return { detail, loading, error, missing, retry: () => setRetryToken((token) => token + 1) };
+}
 
-  const segments: Array<{ hidden: true; count: number | null } | { hidden: false; lines: DiffTextLine[] }> = [];
-  let i = 0;
-  while (i < diff.length) {
-    const line = diff[i];
-    if (line.type === "gap") {
-      // Between two hunks: lines the patch itself left out.
-      segments.push({ hidden: true, count: line.count });
-      i++;
-      continue;
-    }
-    if (visible.has(i)) {
-      const block: DiffTextLine[] = [];
-      while (i < diff.length && visible.has(i) && diff[i].type !== "gap") {
-        block.push(diff[i] as DiffTextLine);
-        i++;
-      }
-      segments.push({ hidden: false, lines: block });
-    } else {
-      let count = 0;
-      while (i < diff.length && !visible.has(i) && diff[i].type !== "gap") {
-        count++;
-        i++;
-      }
-      segments.push({ hidden: true, count });
-    }
-  }
+const CHANGE_STATUS_KEYS: Record<TurnChangeDetail["status"], string> = {
+  added: "fileChange.status.added",
+  modified: "fileChange.status.modified",
+  deleted: "fileChange.status.deleted",
+  renamed: "fileChange.status.renamed",
+  unchanged: "fileChange.status.unchanged",
+  binary: "fileChange.status.binary",
+  oversize: "fileChange.status.oversize",
+  unavailable: "fileChange.status.unavailable",
+  partial: "fileChange.status.partial",
+  "post-only": "fileChange.status.postOnly",
+};
 
+const CHANGE_FLAG_KEYS: Record<NetChangeFlag, string> = {
+  detected: "fileChange.flag.detected",
+  interrupted: "fileChange.flag.interrupted",
+  "preimage-git": "fileChange.flag.preimageGit",
+  "baseline-missing": "fileChange.flag.baselineMissing",
+  "out-of-scope": "fileChange.flag.outOfScope",
+  sensitive: "fileChange.flag.sensitive",
+  "failed-tool": "fileChange.flag.failedTool",
+  "budget-exhausted": "fileChange.flag.budgetExhausted",
+  "snapshot-expired": "fileChange.flag.snapshotExpired",
+};
+
+/** Why a turn's capture is incomplete; a run flag the reader does not know is shown verbatim. */
+const TURN_FLAG_KEYS: Record<string, string> = {
+  "store-write-failed": "fileChange.runFlag.storeWriteFailed",
+  "manifest-unavailable": "fileChange.runFlag.manifestUnavailable",
+  "baseline-partial": "fileChange.runFlag.baselinePartial",
+  "detection-stopped": "fileChange.runFlag.detectionStopped",
+  "detection-failed": "fileChange.runFlag.detectionFailed",
+  "blob-budget-exhausted": "fileChange.runFlag.blobBudgetExhausted",
+  "capture-failed": "fileChange.runFlag.captureFailed",
+  "no-baseline": "fileChange.runFlag.noBaseline",
+  "run-never-settled": "fileChange.runFlag.runNeverSettled",
+  "scope-none": "fileChange.runFlag.scopeNone",
+  "no-write-tools": "fileChange.runFlag.noWriteTools",
+  "scope-refused": "fileChange.runFlag.scopeRefused",
+  "dirty-list-unavailable": "fileChange.runFlag.dirtyListUnavailable",
+  "detection-by-stat": "fileChange.runFlag.detectionByStat",
+  "preimage-from-git": "fileChange.runFlag.preimageFromGit",
+  "holding-blob-lost": "fileChange.runFlag.holdingBlobLost",
+};
+
+function ChangeNotice({ children, tone = "muted" }: { children: ReactNode; tone?: "muted" | "warning" | "danger" }) {
   return (
     <div
-      className="file-diff-view"
-      style={{
-        width: "max-content",
-        minWidth: "100%",
-        ...FILE_CODE_STYLE,
-      }}
+      className={`file-change-notice is-${tone}`}
+      role={tone === "danger" ? "alert" : "status"}
     >
-      {segments.map((seg, si) => {
-        if (seg.hidden) {
-          const result = (
-            <div
-              key={si}
-              style={{
-                padding: "2px 16px",
-                color: "var(--text-dim)",
-                background: "var(--bg-panel)",
-                fontSize: "var(--fs-micro)",
-                borderTop: "var(--hairline) solid var(--border)",
-                borderBottom: "var(--hairline) solid var(--border)",
-              }}
-            >
-              {seg.count === null ? "⋯" : diffGapLabel(seg.count, t)}
-            </div>
-          );
-          return result;
-        }
-        const lines = seg.lines.map((line, li) => {
-          const bg =
-            line.type === "added"
-              ? "rgba(0,200,80,0.12)"
-              : line.type === "removed"
-              ? "rgba(240,60,60,0.14)"
-              : "transparent";
-          const prefix =
-            line.type === "added" ? "+" : line.type === "removed" ? "-" : " ";
-          const prefixColor =
-            line.type === "added" ? "var(--success)" : line.type === "removed" ? "var(--danger)" : "var(--text-dim)";
+      {children}
+    </div>
+  );
+}
 
-          return (
-            <div
-              key={li}
-              className="file-diff-line"
-              style={{
-                display: "flex",
-                minWidth: "100%",
-                background: bg,
-                borderLeft: line.type === "added"
-                  ? "3px solid var(--success)"
-                  : line.type === "removed"
-                  ? "3px solid var(--danger)"
-                  : "3px solid transparent",
-              }}
+/** Notes that describe precision rather than a failure: shown as information, not warnings. */
+const INFORMATIONAL_TURN_FLAGS = new Set(["detection-by-stat", "preimage-from-git"]);
+
+/** Why no diff can be shown, in words: the first reason that applies, never a blank pane. */
+function changeUnavailableReason(detail: TurnChangeDetail | null, t: Translate): string | null {
+  if (!detail) return t("fileChange.notRecorded");
+  if (detail.status === "partial") return t("fileChange.partialNote");
+  if (detail.status === "post-only") return t("fileChange.postOnlyNote");
+  if (detail.flags.includes("sensitive")) return t("fileChange.reason.sensitive");
+  if (detail.flags.includes("snapshot-expired")) return t("fileChange.reason.expired");
+  if (detail.flags.includes("out-of-scope")) return t("fileChange.reason.outOfScope");
+  if (detail.flags.includes("interrupted")) return t("fileChange.reason.interrupted");
+  if (detail.flags.includes("budget-exhausted")) return t("fileChange.reason.budget");
+  if (detail.status === "binary") return t("fileChange.reason.binary");
+  if (detail.status === "oversize") return t("fileChange.reason.oversize");
+  if (detail.status === "unchanged") return t("fileChange.reason.unchanged");
+  if (detail.flags.includes("baseline-missing")) return t("fileChange.reason.baselineMissing");
+  if (detail.status === "unavailable") return t("fileChange.reason.unavailable");
+  return null;
+}
+
+type Translate = ReturnType<typeof useI18n>["t"];
+
+/**
+ * The "Changes" mode: what the turn left, with its provenance. The header
+ * says what is shown (status, counts, flags, the calls involved); the body
+ * is the library's rendering of the one parsed diff the server computed.
+ */
+/**
+ * The turn's change: header, the diff (through FileChangeDiff), snapshots
+ * and the change-block navigation over the library's handle. Exported for
+ * the fixture that mounts it with a detail already in hand and the renderer
+ * already loaded — the state the real app is in once its cards warmed the
+ * diff up, where the diff mounts in the same commit as its detail.
+ */
+export function ChangeBody({ change, filePath, diffStyle, theme, wrap, onOpenCurrent, t }: {
+  change: ChangeViewData;
+  filePath: string;
+  diffStyle: "unified" | "split";
+  theme: "light" | "dark";
+  wrap: boolean;
+  /** Open the file as it is now (its media preview for images, PDFs, audio, video). */
+  onOpenCurrent?: (filePath: string) => void;
+  t: Translate;
+}) {
+  // Hooks first: the early returns below must not skip them.
+  const [view, setView] = useState<"diff" | "before" | "after">("diff");
+  const detailPath = change.detail?.path;
+  const detailAnchor = change.detail?.anchorEntryId;
+  useEffect(() => { setView("diff"); }, [detailPath, detailAnchor]);
+  // The library's input, stable across the reader's own re-renders (blocks, line input).
+  const detailFileDiff = change.detail?.fileDiff;
+  const detailPatch = change.detail?.patch;
+  const diffInput = useMemo<FileChangeDiffInput | null>(() => {
+    if (detailFileDiff) return { kind: "diff", fileDiff: detailFileDiff };
+    if (detailPatch) return { kind: "patch", patch: detailPatch };
+    return null;
+  }, [detailFileDiff, detailPatch]);
+  // Navigation over the library's handle: the change blocks of the parsed
+  // hunks, which block the reader is on, and a line to jump to. The handle
+  // belongs to one change (its path and turn): it is kept keyed by that
+  // scope and only a handle published for the current scope is used, so a
+  // handle from the previous change is never called and none is dropped by
+  // the reset below — the diff publishes from a layout effect, which runs
+  // before this component's own effects in the same commit, so clearing the
+  // navigation here would wipe a handle that had just arrived.
+  const detailKey = `${detailPath ?? ""}\n${detailAnchor ?? ""}`;
+  const [navigation, setNavigation] = useState<{ key: string; api: FileChangeNavigation } | null>(null);
+  const [blockIndex, setBlockIndex] = useState(-1);
+  const [lineInput, setLineInput] = useState("");
+  useEffect(() => { setBlockIndex(-1); setLineInput(""); }, [detailKey]);
+  const current = navigation && navigation.key === detailKey ? navigation.api : null;
+  const onReady = useCallback((api: FileChangeNavigation) => setNavigation({ key: detailKey, api }), [detailKey]);
+  const blocks = current?.blocks ?? [];
+  const goToBlock = (next: number) => {
+    if (blocks.length === 0) return;
+    const index = ((next % blocks.length) + blocks.length) % blocks.length;
+    current?.scrollToBlock(index);
+    setBlockIndex(index);
+  };
+  if (change.loading) {
+    return <div className="file-change-loading">{t("i18n.loading")}</div>;
+  }
+  if (change.error) {
+    return (
+      <ChangeNotice tone="danger">
+        <span>{t("fileChange.loadFailed")} {change.error}</span>
+        {change.retry && (
+          <button type="button" className="file-viewer-mode-button" onClick={change.retry}>{t("fileChange.retry")}</button>
+        )}
+      </ChangeNotice>
+    );
+  }
+  const detail = change.detail;
+  if (!detail && change.missing === "off-branch") {
+    return <ChangeNotice tone="warning">{t("fileChange.reason.offBranch")}</ChangeNotice>;
+  }
+  const reason = changeUnavailableReason(detail, t);
+  const flags = detail?.flags ?? [];
+  const steps = detail?.steps ?? [];
+  const tools = [...new Set(steps.map((step) => step.duringToolName ? `${step.duringToolName} (${step.toolName})` : step.toolName))];
+  // Every note of the turn's capture is shown: precision notes as information
+  // (how the comparison was made), the rest as warnings — none dropped.
+  const turnNotes = detail?.turnFlags ?? [];
+  const turnWarnings = turnNotes.filter((flag) => !INFORMATIONAL_TURN_FLAGS.has(flag));
+  const turnInfo = turnNotes.filter((flag) => INFORMATIONAL_TURN_FLAGS.has(flag));
+  // The snapshots behind the diff are readable text: the reader can switch
+  // between the diff and either side as it was, distinct from the disk now.
+  const canShowText = Boolean(detail?.fileDiff) && !detail?.flags.includes("sensitive") && !detail?.flags.includes("snapshot-expired");
+  const beforeText = detail?.before?.contents;
+  const afterText = detail?.afterText;
+  const snapshotText = view === "before" ? beforeText : view === "after" ? afterText : undefined;
+  return (
+    <div className="file-change-view" data-change-status={detail?.status ?? "none"}>
+      <div className="file-change-header">
+        <span className="file-change-title">{getFileName(filePath)}</span>
+        {detail && (
+          <>
+            <span className={`file-change-status is-${detail.status}`}>{t(CHANGE_STATUS_KEYS[detail.status])}</span>
+            {/* Counts are shown only when they were computed; an expired or withheld snapshot has none — "—" never "0". */}
+            {detail.status === "unavailable" || detail.status === "binary" || detail.status === "oversize" ? (
+              <span className="turn-files-stats file-change-counts-unknown" title={t("fileChange.countsUnknown")}>—</span>
+            ) : (detail.added > 0 || detail.removed > 0) && (
+              <span className="turn-files-stats">
+                <span className="turn-files-added">+{detail.added}</span>
+                <span className="turn-files-removed">−{detail.removed}</span>
+              </span>
+            )}
+            {detail.renamedFrom && (
+              <span className="file-change-note" title={detail.renamedFrom}>
+                {t("fileChange.renamedFrom", { name: getFileName(detail.renamedFrom) })}
+              </span>
+            )}
+          </>
+        )}
+        <span className="file-change-note" title={t("fileChange.historyTitle")}>{t("fileChange.history")}</span>
+        {flags.map((flag) => (
+          <span key={flag} className="file-change-flag" title={t(CHANGE_FLAG_KEYS[flag as NetChangeFlag] ?? `fileChange.flag.${flag}`)}>
+            {t(CHANGE_FLAG_KEYS[flag as NetChangeFlag] ?? `fileChange.flag.${flag}`)}
+          </span>
+        ))}
+        {turnWarnings.length > 0 && (
+          <span className="file-change-flag is-warning" title={turnWarnings.map((flag) => t(TURN_FLAG_KEYS[flag] ?? flag)).join("; ")}>
+            {t("fileChange.turnIncomplete", { count: turnWarnings.length })}
+          </span>
+        )}
+        {turnInfo.map((flag) => (
+          <span key={flag} className="file-change-flag" title={t(TURN_FLAG_KEYS[flag] ?? flag)}>
+            {t(TURN_FLAG_KEYS[flag] ?? flag)}
+          </span>
+        ))}
+        {steps.length > 0 && (
+          <span className="file-change-note" title={steps.map((step) => `${step.toolName}${step.isError ? " ✕" : ""}${step.interrupted ? " ⏹" : ""}`).join(", ")}>
+            {t("fileChange.steps", { count: steps.length, tools: tools.join(", ") })}
+          </span>
+        )}
+      </div>
+      {reason ? (
+        <ChangeNotice tone={detail?.status === "unavailable" || detail?.status === "binary" || detail?.status === "oversize" ? "warning" : "muted"}>{reason}</ChangeNotice>
+      ) : null}
+      {/* Change blocks and line jumps, through the library's public handle. */}
+      {detail?.fileDiff && view === "diff" && blocks.length > 0 && (
+        <div className="file-change-nav" role="group" aria-label={t("fileChange.nav")}>
+          <button type="button" className="file-viewer-icon-button" onClick={() => goToBlock(blockIndex - 1)} disabled={blocks.length < 2} title={t("fileChange.prevBlock")} aria-label={t("fileChange.prevBlock")}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6" /></svg>
+          </button>
+          <span className="file-change-nav-position" data-testid="change-block-position">{blockIndex >= 0 ? `${blockIndex + 1}/${blocks.length}` : `${blocks.length}`}</span>
+          <button type="button" className="file-viewer-icon-button" onClick={() => goToBlock(blockIndex + 1)} disabled={blocks.length < 2} title={t("fileChange.nextBlock")} aria-label={t("fileChange.nextBlock")}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </button>
+          <form
+            className="file-change-nav-line"
+            onSubmit={(event) => { event.preventDefault(); const line = Number(lineInput); if (Number.isInteger(line) && line > 0) { current?.scrollToLine(line); setBlockIndex(-1); } }}
+          >
+            <input
+              value={lineInput}
+              onChange={(event) => setLineInput(event.target.value.replace(/[^0-9]/g, "").slice(0, 7))}
+              inputMode="numeric"
+              placeholder={t("fileChange.jumpToLine")}
+              aria-label={t("fileChange.jumpToLine")}
+              className="context-panel-file-filter"
+            />
+          </form>
+          {onOpenCurrent && (isImagePath(filePath) || isAudioPath(filePath) || isVideoPath(filePath) || isDocumentPreviewPath(filePath)) && (
+            <button type="button" className="file-viewer-mode-button" onClick={() => onOpenCurrent(filePath)} title={t("fileChange.openCurrent")} aria-label={t("fileChange.openCurrent")}>
+              {t("fileChange.openCurrent")}
+            </button>
+          )}
+        </div>
+      )}
+      {canShowText && (
+        <div className="file-change-side-switch file-viewer-mode-switch" role="group" aria-label={t("fileChange.side")}>
+          {(["diff", "before", "after"] as const).map((side) => (
+            <button
+              key={side}
+              type="button"
+              onClick={() => setView(side)}
+              aria-pressed={view === side}
+              className="file-viewer-mode-button"
             >
-              <span
-                style={FILE_LINE_NUMBER_STYLE}
-              >
-                {line.type === "removed" ? line.oldLineNo : line.newLineNo}
-              </span>
-              <span
-                style={{
-                  minWidth: 16,
-                  padding: "0 6px",
-                  color: prefixColor,
-                  userSelect: "none",
-                  flexShrink: 0,
-                  fontWeight: "var(--fw-semibold)",
-                }}
-              >
-                {prefix}
-              </span>
-              <span
-                className="file-diff-line-content"
-                style={{
-                  flexShrink: 0,
-                  padding: "0 8px 0 0",
-                  whiteSpace: "pre",
-                  color: "var(--text)",
-                }}
-              >
-                {line.text || "\u00a0"}
-              </span>
-            </div>
-          );
-        });
-        return <div key={si}>{lines}</div>;
-      })}
+              {t(side === "diff" ? "fileChange.side.diff" : side === "before" ? "fileChange.side.before" : "fileChange.side.after")}
+            </button>
+          ))}
+        </div>
+      )}
+      {view !== "diff" && snapshotText !== undefined ? (
+        <pre className="file-change-snapshot-text">{snapshotText}</pre>
+      ) : diffInput?.kind === "diff" ? (
+        <FileChangeDiff input={diffInput} diffStyle={diffStyle} theme={theme} wrap={wrap} virtualized className="file-change-virtualizer file-change-diff" onReady={onReady} />
+      ) : diffInput?.kind === "patch" ? (
+        <FileChangeDiff input={diffInput} diffStyle={diffStyle} theme={theme} wrap={wrap} virtualized className="file-change-virtualizer file-change-diff" onReady={onReady} />
+      ) : detail?.before && detail.status !== "added" ? (
+        <details className="file-change-snapshot" open>
+          <summary>{t("fileChange.beforeSnapshot")}</summary>
+          <pre>{detail.before.contents}</pre>
+        </details>
+      ) : null}
+      {detail?.afterText && !detail.fileDiff ? (
+        <details className="file-change-snapshot" open>
+          <summary>{detail.status === "post-only" ? t("fileChange.writtenContent") : t("fileChange.afterSnapshot")}</summary>
+          <pre>{detail.afterText}</pre>
+        </details>
+      ) : null}
+      {detail?.patchText ? (
+        <details className="file-change-snapshot" open>
+          <summary>{t("fileChange.patchDocument")}</summary>
+          <pre>{detail.patchText}</pre>
+        </details>
+      ) : null}
     </div>
   );
 }
@@ -1091,7 +1287,15 @@ export function FileViewer({
   initialPage,
   onStateChange,
   watchEnabled = true,
+  changeIntent,
 }: Props) {
+  // A tab opened on a turn's change shows that change first, whatever the
+  // file's kind (an SVG's edit is text history). The file as it is now stays
+  // one step away: the change view's "current file" entry opens the media
+  // preview for that same tab, and a change row brings the change back.
+  if (changeIntent && !(initialDisplayMode === "preview" && (isImagePath(filePath) || isAudioPath(filePath) || isVideoPath(filePath) || isDocumentPreviewPath(filePath)))) {
+    return <TextFileViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onOpenFile={onOpenFile} onMentionLines={onMentionLines} onAtMention={onAtMention} gitRefreshKey={gitRefreshKey} initialDisplayMode={initialDisplayMode} initialState={initialState} onStateChange={onStateChange} watchEnabled={watchEnabled} changeIntent={changeIntent} />;
+  }
   if (isImagePath(filePath)) {
     return <ImageViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} watchEnabled={watchEnabled} />;
   }
@@ -1104,7 +1308,7 @@ export function FileViewer({
   if (isDocumentPreviewPath(filePath)) {
     return <DocumentViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} initialPage={initialPage} watchEnabled={watchEnabled} />;
   }
-  return <TextFileViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onOpenFile={onOpenFile} onMentionLines={onMentionLines} onAtMention={onAtMention} gitRefreshKey={gitRefreshKey} initialDisplayMode={initialDisplayMode} initialState={initialState} onStateChange={onStateChange} watchEnabled={watchEnabled} />;
+  return <TextFileViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onOpenFile={onOpenFile} onMentionLines={onMentionLines} onAtMention={onAtMention} gitRefreshKey={gitRefreshKey} initialDisplayMode={initialDisplayMode} initialState={initialState} onStateChange={onStateChange} watchEnabled={watchEnabled} changeIntent={changeIntent} />;
 }
 
 function TextFileViewer({
@@ -1119,8 +1323,14 @@ function TextFileViewer({
   initialState,
   onStateChange,
   watchEnabled = true,
+  changeIntent,
 }: Props) {
   const { t } = useI18n();
+  const { theme } = useTheme();
+  const isMobile = useIsMobile();
+  const { style: panelDiffStyle, setStyle: setPanelDiffStyle } = usePanelDiffStyle();
+  const diffStyle = isMobile ? "unified" : panelDiffStyle;
+  const change = useTurnChangeDetail(changeIntent, filePath);
   const [data, setData] = useState<FileData | null>(null);
   const [gitDiff, setGitDiff] = useState<GitFileDiffResponse | null>(null);
   const [gitDiffLoading, setGitDiffLoading] = useState(false);
@@ -1162,9 +1372,23 @@ function TextFileViewer({
 
   onStateChangeRef.current = onStateChange;
 
+  // Every change of the reader's view is reported at once, so the tab (and
+  // through it the persisted workspace) holds the mode and wrap the reader
+  // chose, not only the one the tab was opened on. Scrolling is reported
+  // throttled: a cold start restores where the reader was.
+  const scrollEmitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const emitScrollState = useCallback(() => {
+    if (scrollEmitTimerRef.current) return;
+    scrollEmitTimerRef.current = setTimeout(() => {
+      scrollEmitTimerRef.current = null;
+      onStateChangeRef.current?.({ ...viewerStateRef.current });
+    }, 400);
+  }, []);
+
   const updateDisplayMode = useCallback((nextDisplayMode: DisplayMode) => {
     viewerStateRef.current.displayMode = nextDisplayMode;
     setDisplayMode(nextDisplayMode);
+    onStateChangeRef.current?.({ ...viewerStateRef.current });
   }, []);
 
   const toggleWrapLines = useCallback(() => {
@@ -1174,6 +1398,11 @@ function TextFileViewer({
       return next;
     });
   }, []);
+  useEffect(() => {
+    // Runs after wrapLines changed: the ref already holds the new choice.
+    if (viewerStateRef.current.wrapLines !== wrapLines) return;
+    onStateChangeRef.current?.({ ...viewerStateRef.current });
+  }, [wrapLines]);
 
   useEffect(() => {
     const nextState: FileViewerState = {
@@ -1320,6 +1549,18 @@ function TextFileViewer({
 
   const hasGitDiff = gitDiff?.supported === true && typeof gitDiff.patch === "string";
   const isDeletedDiff = hasGitDiff && gitDiff.status === "deleted";
+  // The turn's change is history: it shows even when the file is gone from disk
+  // now. It is what the reader is looking at only while the mode is Changes;
+  // the mode a tab opened on says nothing about where the reader went since.
+  const wantsChange = Boolean(changeIntent) && displayMode === "change";
+  const hasChangeView = wantsChange && (change.detail !== null || change.loading);
+  // The disk read failed (gone, unreadable): the Source mode says so, and a
+  // tab with a change keeps its toolbar so the reader can go back to it.
+  const sourceFailed = Boolean(error) && !isDeletedDiff && !data;
+  const diffInput = useMemo(
+    () => (hasGitDiff && gitDiff.patch ? ({ kind: "patch" as const, patch: gitDiff.patch }) : null),
+    [hasGitDiff, gitDiff?.patch],
+  );
 
   useEffect(() => {
     if (gitDiffResolved && !hasGitDiff && displayMode === "diff") updateDisplayMode("source");
@@ -1359,14 +1600,20 @@ function TextFileViewer({
   // until the rest arrives; a preview default falls back to source instead of
   // rendering a partial document. The mode returns to preview once the whole
   // file is loaded, and the switch keeps showing source as active meanwhile.
-  const effectiveDisplayMode = isDeletedDiff
-    ? "diff"
-    : displayMode === "preview" && !hasPreview
-      ? "source"
-      : displayMode;
+  const effectiveDisplayMode: DisplayMode = displayMode === "change" && changeIntent
+    ? "change"
+    : isDeletedDiff
+      ? "diff"
+      : displayMode === "preview" && !hasPreview
+        ? "source"
+        : displayMode;
+  // The lightweight rows serve every mode that falls back to the source text
+  // (a diff or preview mode whose content is unavailable); a rendered diff,
+  // preview or the turn's change has no source rows at all.
   const useLightweightSource = sourceLines.length > SOURCE_HIGHLIGHT_MAX_LINES
     && !(effectiveDisplayMode === "diff" && hasGitDiff)
-    && !(effectiveDisplayMode === "preview" && hasPreview);
+    && !(effectiveDisplayMode === "preview" && hasPreview)
+    && effectiveDisplayMode !== "change";
   // react-syntax-highlighter rebuilds every token element on each render, which
   // costs hundreds of milliseconds on large files. Cache the rendered trees so
   // unrelated re-renders (panel open/close, selection changes) reuse them as-is.
@@ -1486,15 +1733,52 @@ function TextFileViewer({
 
   useEffect(() => {
     if (!scrollRestorePendingRef.current || loading) return;
-    if (error && !isDeletedDiff) return;
+    if (error && !isDeletedDiff && !hasChangeView) return;
     if (requestedInitialDisplayMode === "diff" && !gitDiffResolved) return;
     if (requestedInitialDisplayMode === "diff" && hasGitDiff && displayMode !== "diff") return;
+    if (wantsChange && change.loading) return;
 
     const content = contentRef.current;
     if (!content) return;
 
     content.scrollTop = viewerStateRef.current.scrollTop;
     content.scrollLeft = viewerStateRef.current.scrollLeft;
+    // The diff scrolls inside the library's virtualizer, a child of the pane
+    // that mounts once its chunk loads — possibly after this effect. Restore
+    // into it when it appears, keeping the restore pending until then.
+    const scroller = content.querySelector<HTMLElement>(".file-change-virtualizer");
+    if (scroller) {
+      scroller.scrollTop = viewerStateRef.current.scrollTop;
+      scrollRestorePendingRef.current = false;
+      return;
+    }
+    if (wantsChange && viewerStateRef.current.scrollTop > 0) {
+      // The library lays out the diff's height a few frames after it mounts;
+      // a scroll set before that is clamped to nothing. Restore once the
+      // travel exists, checking a few times, then give up quietly.
+      let attempts = 0;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const restore = (): boolean => {
+        const mounted = contentRef.current?.querySelector<HTMLElement>(".file-change-virtualizer");
+        if (!mounted) return false;
+        const target = viewerStateRef.current.scrollTop;
+        if (mounted.scrollHeight - mounted.clientHeight >= target - 1 || attempts >= 40) {
+          mounted.scrollTop = target;
+          scrollRestorePendingRef.current = false;
+          return true;
+        }
+        attempts += 1;
+        timer = setTimeout(restore, 50);
+        return false;
+      };
+      if (restore()) return;
+      const observer = new MutationObserver(() => { if (restore()) observer.disconnect(); });
+      observer.observe(content, { childList: true, subtree: true });
+      return () => {
+        observer.disconnect();
+        if (timer) clearTimeout(timer);
+      };
+    }
     scrollRestorePendingRef.current = false;
   }, [
     data?.content,
@@ -1505,9 +1789,12 @@ function TextFileViewer({
     isDeletedDiff,
     loading,
     requestedInitialDisplayMode,
+    wantsChange,
+    hasChangeView,
+    change.loading,
   ]);
 
-  if (loading || (requestedInitialDisplayMode === "diff" && gitDiffLoading && !data)) {
+  if ((loading && !hasChangeView) || (requestedInitialDisplayMode === "diff" && gitDiffLoading && !data) || (wantsChange && change.loading && change.detail === null && change.error === null)) {
     return (
       <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: "var(--fs-body)" }}>
         {t("i18n.loading")}
@@ -1515,7 +1802,7 @@ function TextFileViewer({
     );
   }
 
-  if (error && !isDeletedDiff) {
+  if (error && !isDeletedDiff && !hasChangeView && !changeIntent) {
     return (
       <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--danger)", fontSize: "var(--fs-body)" }}>
         {describeFileError(error, t)}
@@ -1523,23 +1810,30 @@ function TextFileViewer({
     );
   }
 
-  if (!data && !isDeletedDiff) return null;
+  if (!data && !isDeletedDiff && !hasChangeView && !changeIntent) return null;
 
   const content = viewerContent;
   const markdownDirectory = getFileDirectory(filePath);
   const lines = sourceLines;
-  const displayModes: DisplayMode[] = isDeletedDiff
-    ? ["diff"]
-    : [
-        "source",
-        ...(hasPreview ? ["preview" as const] : []),
-        ...(hasGitDiff ? ["diff" as const] : []),
-      ];
-  const metadata = isDeletedDiff
-    ? t("files.deleted")
-    : isBinary
-      ? `${t("files.binary")} · ${formatSize(data!.size)}`
-      : `${language} · ${lines.length} lines · ${formatSize(data!.size)}`;
+  const displayModes: DisplayMode[] = [
+    ...(changeIntent ? ["change" as const] : []),
+    ...(isDeletedDiff ? [] : ["source" as const]),
+    ...(hasPreview ? ["preview" as const] : []),
+    ...(hasGitDiff ? ["diff" as const] : []),
+  ];
+  if (displayModes.length === 0) displayModes.push(isDeletedDiff ? "diff" : "source");
+  const changeLabel = change.detail
+    ? `${t(CHANGE_STATUS_KEYS[change.detail.status])} · +${change.detail.added} −${change.detail.removed}`
+    : undefined;
+  const metadata = effectiveDisplayMode === "change" && changeLabel
+    ? changeLabel
+    : sourceFailed
+      ? describeFileError(error!, t)
+      : isDeletedDiff
+        ? t("files.deleted")
+        : isBinary
+          ? `${t("files.binary")} · ${formatSize(data!.size)}`
+          : `${language} · ${lines.length} lines · ${formatSize(data!.size)}`;
 
   return (
     <div className="file-viewer-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden", position: "relative" }}>
@@ -1584,11 +1878,11 @@ function TextFileViewer({
                     key={mode}
                     type="button"
                     onClick={() => updateDisplayMode(mode)}
-                    title={mode === "diff" ? t("i18n.compareHead") : undefined}
+                    title={mode === "diff" ? t("i18n.compareHead") : mode === "change" ? t("fileChange.modeTitle") : undefined}
                     aria-pressed={active}
                     className="file-viewer-mode-button"
                   >
-                    {DISPLAY_MODE_LABELS[mode]}
+                    {t(DISPLAY_MODE_LABEL_KEYS[mode])}
                   </button>
                 );
               })}
@@ -1610,6 +1904,23 @@ function TextFileViewer({
               >
                 {t("files.htmlRunScripts")}
               </button>
+            )}
+            {(effectiveDisplayMode === "change" || effectiveDisplayMode === "diff") && !isMobile && (
+              <div className="file-viewer-mode-switch" aria-label={t("fileChange.layout")}>
+                {(["unified", "split"] as const).map((style) => (
+                  <button
+                    key={style}
+                    type="button"
+                    onClick={() => setPanelDiffStyle(style)}
+                    title={style === "unified" ? t("fileChange.layoutUnified") : t("fileChange.layoutSplit")}
+                    aria-label={style === "unified" ? t("fileChange.layoutUnified") : t("fileChange.layoutSplit")}
+                    aria-pressed={diffStyle === style}
+                    className="file-viewer-mode-button"
+                  >
+                    {style === "unified" ? t("fileChange.layoutUnified") : t("fileChange.layoutSplit")}
+                  </button>
+                ))}
+              </div>
             )}
             {(onAtMention || onMentionLines) && (
               <button
@@ -1637,7 +1948,7 @@ function TextFileViewer({
                 <MentionIcon />
               </button>
             )}
-            {effectiveDisplayMode === "source" && !isBinary && (
+            {(effectiveDisplayMode === "source" || effectiveDisplayMode === "diff" || effectiveDisplayMode === "change") && !isBinary && (
               <>
                 <button
                   type="button"
@@ -1700,14 +2011,32 @@ function TextFileViewer({
       <div
         ref={contentRef}
         className="file-viewer-content"
-        onScroll={(event) => {
-          viewerStateRef.current.scrollTop = event.currentTarget.scrollTop;
-          viewerStateRef.current.scrollLeft = event.currentTarget.scrollLeft;
+        onScrollCapture={(event) => {
+          // The pane itself, or the diff's virtualizer inside it, whichever scrolled.
+          const target = event.target;
+          if (!(target instanceof HTMLElement)) return;
+          viewerStateRef.current.scrollTop = target.scrollTop;
+          viewerStateRef.current.scrollLeft = target.scrollLeft;
+          emitScrollState();
         }}
         style={{ flex: 1, overflow: "auto", background: "var(--bg)", paddingBottom: data?.truncated ? 48 : undefined }}
       >
-        {effectiveDisplayMode === "diff" && hasGitDiff ? (
-          <DiffView patch={gitDiff.patch!} />
+        {sourceFailed && effectiveDisplayMode === "source" ? (
+          <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--danger)", fontSize: "var(--fs-body)" }}>
+            {describeFileError(error!, t)}
+          </div>
+        ) : effectiveDisplayMode === "change" && changeIntent ? (
+          <ChangeBody
+            change={change}
+            filePath={filePath}
+            diffStyle={diffStyle}
+            theme={theme}
+            wrap={wrapLines}
+            onOpenCurrent={onOpenFile ? (path) => onOpenFile(path, undefined, { modeHint: "preview" }) : undefined}
+            t={t}
+          />
+        ) : effectiveDisplayMode === "diff" && diffInput ? (
+          <FileChangeDiff input={diffInput} diffStyle={diffStyle} theme={theme} wrap={wrapLines} disableFileHeader className="file-diff-view" />
         ) : isHtml && effectiveDisplayMode === "preview" ? (
           htmlScriptsEnabled && htmlHasScripts ? (
             <iframe

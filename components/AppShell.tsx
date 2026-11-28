@@ -29,6 +29,8 @@ const FileExplorer = dynamic(() => import("./FileExplorer").then((m) => m.FileEx
 const TasksView = dynamic(() => import("./tasks/TasksView").then((m) => m.TasksView), { ssr: false });
 const ScheduledView = dynamic(() => import("./scheduled/ScheduledView").then((m) => m.ScheduledView), { ssr: false });
 import { openFileTab, saveFileViewerState } from "./file-tab-state";
+import type { FileChangeIntent } from "@/lib/file-viewer-state";
+import { useSessionFileChanges } from "@/hooks/useSessionFileChanges";
 import { SettingsPanel } from "./SettingsPanel";
 import { keepDocumentTitle } from "@/lib/document-title";
 import { ProjectTrustDialog, type ProjectTrustFailure } from "./ProjectTrustDialog";
@@ -476,6 +478,18 @@ export function AppShell() {
   const [branchSwitchLocked, setBranchSwitchLocked] = useState(false);
   const branchLeafChangeFnRef = useRef<((leafId: string | null, options?: LeafChangeOptions) => void) | null>(null);
   const sessionHasBranches = hasSessionBranches(branchTree);
+
+  // The selected conversation's change list feeds the changed-files
+  // navigation's turn scope (shared with the chat's cards). The branch the
+  // session shows is part of the key: navigating to another leaf re-reads
+  // the list, which is computed on the active branch.
+  const sessionChanges = useSessionFileChanges(selectedSession?.id ?? null, `${explorerRefreshKey}:${branchActiveLeafId ?? ""}`);
+  const turnChanges = useMemo(() => {
+    const list = sessionChanges?.list;
+    const sessionId = selectedSession?.id;
+    if (!list || !sessionId) return null;
+    return { sessionId, leafId: list.leafId, turns: list.turns };
+  }, [sessionChanges?.list, selectedSession?.id]);
 
   const handleBranchDataChange = useCallback((tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null, options?: LeafChangeOptions) => void, locked: boolean) => {
     setBranchTree(tree);
@@ -1724,17 +1738,19 @@ export function AppShell() {
   const handleOpenFile = useCallback((
     filePath: string,
     fileName: string,
-    options?: { sourceSessionId?: string | null; modeHint?: "diff"; page?: number },
+    options?: { sourceSessionId?: string | null; modeHint?: "diff" | "source" | "preview"; change?: FileChangeIntent; page?: number },
   ) => {
     if (isChatWorkspaceActive && !(chatFolderCwd && isPathInside(filePath, chatFolderCwd))) return;
     const sourceSessionId = options?.sourceSessionId;
     const modeHint = options?.modeHint;
+    const change = options?.change;
     const page = options?.page;
     const tabId = `file:${filePath}`;
     setFileTabs((prev) => openFileTab(prev, {
       fileName,
       filePath,
       modeHint,
+      change,
       page,
       sourceSessionId,
       tabId,
@@ -1758,6 +1774,13 @@ export function AppShell() {
   const handleOpenLinkedFile = useCallback((filePath: string, page?: number) => {
     handleOpenFile(filePath, getFileName(filePath), { sourceSessionId: selectedSession?.id ?? null, page });
   }, [handleOpenFile, selectedSession?.id]);
+
+  // A chat card's row opens the file on the change its turn made: the side
+  // panel's default mode becomes that turn's before/after, with the file as
+  // it is now one switch away.
+  const handleOpenFileChange = useCallback((filePath: string, intent: FileChangeIntent) => {
+    handleOpenFile(filePath, getFileName(filePath), { change: intent, sourceSessionId: intent.sessionId });
+  }, [handleOpenFile]);
 
   const handleOpenTerminal = useCallback((cwd: string) => {
     if (isChatWorkspaceActive) return;
@@ -3105,6 +3128,7 @@ export function AppShell() {
               onProjectChange={selectedSession || isChatWorkspaceActive ? undefined : handleProjectChangeFromComposer}
               onOpenModelsConfig={() => setSettingsSection("models")}
               onOpenFile={handleOpenLinkedFile}
+              onOpenFileChange={handleOpenFileChange}
               onProjectFilesImported={() => setExplorerRefreshKey((key) => key + 1)}
               onOpenSession={handleOpenSession}
               onSideSession={isChatWorkspaceActive ? undefined : handleSideSession}
@@ -3456,6 +3480,7 @@ export function AppShell() {
               initialDisplayMode={activeFileTab.initialDisplayMode}
               initialPage={activeFileTab.page}
               initialState={activeFileTab.viewerState}
+              changeIntent={activeFileTab.changeIntent}
               watchEnabled={rightPanelOpen}
               onStateChange={(viewerState) => handleFileViewerStateChange(
                 activeFileTab.id,
@@ -3464,10 +3489,10 @@ export function AppShell() {
               )}
               onMentionLines={rightPanelOpen && !isChatWorkspaceActive ? handleFileLineMention : undefined}
               onAtMention={isChatWorkspaceActive ? undefined : handleAtMention}
-              onOpenFile={(filePath, page) => handleOpenFile(
+              onOpenFile={(filePath, page, options) => handleOpenFile(
                 filePath,
                 getFileName(filePath),
-                { sourceSessionId: activeFileTab.sourceSessionId, page },
+                { sourceSessionId: activeFileTab.sourceSessionId, page, modeHint: options?.modeHint },
               )}
             />
           ) : !terminalTabs.some((tab) => tab.id === activeFileTabId) ? (
@@ -3575,6 +3600,7 @@ export function AppShell() {
                   onUploadBusyChange={setExplorerUploadBusy}
                   changesCollapsed={changesCollapsed}
                   onChangesCountChange={setChangesCount}
+                  turnChanges={turnChanges}
                 />
               </div>
               </div>

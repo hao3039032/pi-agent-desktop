@@ -37,3 +37,32 @@ export function useDiffViewMode(): {
 
   return { mode, setMode };
 }
+
+/**
+ * The side panel's file-change layout: unified by default (the panel is
+ * narrow), split when the reader picks it on a wide layout.
+ */
+export type PanelDiffStyle = "unified" | "split";
+const panelListeners = new Set<() => void>();
+const PANEL_DEFAULT: PanelDiffStyle = "unified";
+
+function readPanelStyle(): PanelDiffStyle {
+  const v = getPref(APP_PREF_KEYS.fileChangeDiffStyle);
+  return v === "split" || v === "unified" ? v : PANEL_DEFAULT;
+}
+
+function subscribePanel(cb: () => void): () => void {
+  panelListeners.add(cb);
+  return () => {
+    panelListeners.delete(cb);
+  };
+}
+
+export function usePanelDiffStyle(): { style: PanelDiffStyle; setStyle: (next: PanelDiffStyle) => void } {
+  const style = useSyncExternalStore(subscribePanel, readPanelStyle, () => PANEL_DEFAULT);
+  const setStyle = useCallback((next: PanelDiffStyle) => {
+    setPref(APP_PREF_KEYS.fileChangeDiffStyle, next);
+    panelListeners.forEach((cb) => cb());
+  }, []);
+  return { style, setStyle };
+}

@@ -77,6 +77,8 @@
     "@earendil-works/pi-schema": "1.7.0",
     "@earendil-works/pi-telemetry": "1.7.0",
     "@earendil-works/pi-tui": "1.7.0",
+    "@pierre/diffs": "1.7.2",
+    "@pierre/trees": "1.0.0",
     "@radix-ui/react-select": "^2.3.8",
     "@tauri-apps/api": "^2.12.1",
     "@tauri-apps/plugin-autostart": "^2.7.0",

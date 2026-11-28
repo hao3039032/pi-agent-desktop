@@ -1,11 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useFileContextMenu } from "@/hooks/useFileContextMenu";
 import { useI18n } from "@/hooks/useI18n";
 import { encodeFilePathForApi, getFileName } from "@/lib/file-paths";
+import type { FileChangeIntent } from "@/lib/file-viewer-state";
+import type { TurnChangeSummary } from "@/lib/file-changes/types";
 import type { WrittenFile } from "@/lib/turn-written-files";
 import { getFileIcon } from "./FileIcons";
+import { preloadFileChangeDiff } from "./FileChangeDiff";
+
+/** A row's numbers: the capture's net change when the turn has one, else the transcript's own estimate. */
+interface CardRow {
+  filePath: string;
+  added?: number;
+  removed?: number;
+  /** From the capture (snapshots); absent when only the transcript's estimate exists. */
+  change?: TurnChangeSummary;
+}
 
 function LineStats({ added, removed }: { added?: number; removed?: number }) {
   if (added === undefined && removed === undefined) return null;
@@ -24,6 +36,19 @@ function Chevron({ className }: { className?: string }) {
     </svg>
   );
 }
+
+const STATUS_LABEL_KEYS: Record<TurnChangeSummary["status"], string> = {
+  added: "fileChange.status.added",
+  modified: "fileChange.status.modified",
+  deleted: "fileChange.status.deleted",
+  renamed: "fileChange.status.renamed",
+  unchanged: "fileChange.status.unchanged",
+  binary: "fileChange.status.binary",
+  oversize: "fileChange.status.oversize",
+  unavailable: "fileChange.status.unavailable",
+  partial: "fileChange.status.partial",
+  "post-only": "fileChange.status.postOnly",
+};
 
 /**
  * Paths of `filePaths` the files API reports as gone. A turn's written files
@@ -56,27 +81,70 @@ function useMissingFiles(filePaths: string[], sessionId?: string): Set<string> {
 }
 
 /**
- * Card under a turn's reply listing the files it actually wrote, with the
- * lines each one gained and lost. A row opens the file in the preview pane;
- * right-click offers the native Open / Open With / Reveal menu. Entries come
- * from the turn's successful `write`/`edit`/`apply_patch` tool calls — the
- * reply text is never scanned for paths. Rows whose file has since been
- * removed are marked; clicking one still opens the viewer, which explains it.
+ * Card under a turn's reply listing the files it changed, each opening the
+ * side panel on that turn's change (the before/after the capture holds) or,
+ * for history the capture never saw, the transcript's own account. Rows come
+ * from the turn's successful `write`/`edit`/`apply_patch` calls and from the
+ * capture's list (which also names files a shell command changed); the
+ * numbers are the capture's when it has them and the calls' own reports
+ * otherwise, so a card never claims more precision than the history has.
  */
-export function TurnWrittenFiles({ files, onOpenFile, sessionId }: {
+export function TurnWrittenFiles({ files, changes, onOpenFile, onOpenChange, sessionId, turnAnchorEntryId, turnLeafId, historyNote }: {
   files: WrittenFile[];
+  /** The capture's list for this turn, when the session has one. */
+  changes?: TurnChangeSummary[];
+  /** Why this turn has no snapshots (history pruned by the store's quota), shown under the rows. */
+  historyNote?: string;
   onOpenFile?: (filePath: string) => void;
+  /** Open the file on this turn's change; falls back to `onOpenFile` without it. */
+  onOpenChange?: (filePath: string, intent: FileChangeIntent) => void;
   sessionId?: string;
+  turnAnchorEntryId?: string;
+  /** The branch leaf the conversation was shown on; the change stays on that branch after a navigation. */
+  turnLeafId?: string | null;
 }) {
   const { t } = useI18n();
   const showFileMenu = useFileContextMenu(onOpenFile);
   const [expanded, setExpanded] = useState(true);
-  const missing = useMissingFiles(files.map((file) => file.filePath), sessionId);
-  if (files.length === 0) return null;
+  const rows = useMemo<CardRow[]>(() => {
+    const byPath = new Map<string, CardRow>();
+    for (const file of files) {
+      byPath.set(file.filePath, { filePath: file.filePath, added: file.added, removed: file.removed });
+    }
+    for (const change of changes ?? []) {
+      const existing = byPath.get(change.path);
+      if (existing) {
+        byPath.set(change.path, { ...existing, change });
+        continue;
+      }
+      const renamed = change.renamedFrom ? byPath.get(change.renamedFrom) : undefined;
+      if (renamed) {
+        byPath.delete(change.renamedFrom!);
+        byPath.set(change.path, { filePath: change.path, change });
+        continue;
+      }
+      byPath.set(change.path, { filePath: change.path, change });
+    }
+    return [...byPath.values()];
+  }, [files, changes]);
+  const missing = useMissingFiles(rows.map((row) => row.filePath), sessionId);
+  // A row of this card opens the diff: load the diff library and its syntax
+  // highlighter now, through the same lazy import the diff itself uses (the
+  // chat's bundle stays free of them), so the diff renders when clicked
+  // instead of after a blank wait for its first load.
+  const canOpenChange = Boolean(onOpenChange && sessionId && turnAnchorEntryId);
+  useEffect(() => {
+    if (!canOpenChange) return;
+    void preloadFileChangeDiff().catch(() => {});
+  }, [canOpenChange]);
+  if (rows.length === 0 && files.length === 0) return null;
 
-  const counted = files.filter((file) => file.added !== undefined || file.removed !== undefined);
-  const totalAdded = counted.reduce((sum, file) => sum + (file.added ?? 0), 0);
-  const totalRemoved = counted.reduce((sum, file) => sum + (file.removed ?? 0), 0);
+  // Totals sum only changes whose counts were computed; an expired or withheld
+  // snapshot contributes nothing and is not presented as zero.
+  const counted = rows.filter((row) => row.change?.status !== "unavailable" && row.change?.status !== "binary" && row.change?.status !== "oversize")
+    .filter((row) => row.added !== undefined || row.removed !== undefined || row.change);
+  const totalAdded = counted.reduce((sum, row) => sum + (row.change?.added ?? row.added ?? 0), 0);
+  const totalRemoved = counted.reduce((sum, row) => sum + (row.change?.removed ?? row.removed ?? 0), 0);
 
   return (
     <div className="turn-files-card" aria-label={t("chat.filesWritten")}>
@@ -91,14 +159,16 @@ export function TurnWrittenFiles({ files, onOpenFile, sessionId }: {
           <path d="M7 3.8v4M5 5.8h4M5 10h4" />
         </svg>
         <span className="turn-files-title">
-          {files.length === 1 ? t("chat.filesEditedOne") : t("chat.filesEditedMany", { count: files.length })}
+          {rows.length === 1 ? t("chat.filesEditedOne") : t("chat.filesEditedMany", { count: rows.length })}
         </span>
         {counted.length > 0 && <LineStats added={totalAdded} removed={totalRemoved} />}
         <Chevron className="turn-files-chevron" />
       </button>
-      {expanded && files.map(({ filePath, added, removed }) => {
+      {expanded && rows.map(({ filePath, added, removed, change }) => {
         const name = getFileName(filePath);
         const isMissing = missing.has(filePath);
+        const statusLabel = change ? t(STATUS_LABEL_KEYS[change.status]) : undefined;
+        const flagLabel = change?.flags.includes("detected") ? t("fileChange.flag.detected") : undefined;
         return (
           <button
             key={filePath}
@@ -106,17 +176,27 @@ export function TurnWrittenFiles({ files, onOpenFile, sessionId }: {
             className={`turn-files-row${isMissing ? " is-missing" : ""}`}
             title={isMissing ? `${filePath}\n${t("files.notFound")}` : filePath}
             aria-label={t("chat.openWrittenFile", { name })}
-            onClick={() => onOpenFile?.(filePath)}
+            onClick={() => {
+              if (canOpenChange) onOpenChange?.(filePath, { sessionId: sessionId!, anchorEntryId: turnAnchorEntryId!, leafId: turnLeafId ?? null });
+              else onOpenFile?.(filePath);
+            }}
             onContextMenu={(event) => showFileMenu(event, { filePath })}
           >
             <span className="turn-files-icon">{getFileIcon(name, 14)}</span>
             <span className="turn-files-name">{name}</span>
+            {statusLabel && <span className={`turn-files-status is-${change!.status}`}>{statusLabel}</span>}
+            {flagLabel && <span className="turn-files-flag">{flagLabel}</span>}
             {isMissing && <span className="turn-files-missing">{t("chat.writtenFileMissing")}</span>}
-            <LineStats added={added} removed={removed} />
+            {change
+              ? change.status === "unavailable" || change.status === "binary" || change.status === "oversize"
+                ? <span className="turn-files-stats file-change-counts-unknown" title={t("fileChange.countsUnknown")}>—</span>
+                : (change.added > 0 || change.removed > 0) && <LineStats added={change.added} removed={change.removed} />
+              : <LineStats added={added} removed={removed} />}
             <Chevron className="turn-files-row-chevron" />
           </button>
         );
       })}
+      {expanded && historyNote && <div className="turn-files-note">{historyNote}</div>}
     </div>
   );
 }

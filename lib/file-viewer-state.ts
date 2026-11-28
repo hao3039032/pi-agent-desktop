@@ -1,6 +1,19 @@
 import { getFileExt } from "./file-types.ts";
 
-export type FileViewerDisplayMode = "source" | "preview" | "diff";
+export type FileViewerDisplayMode = "source" | "preview" | "diff" | "change";
+
+/**
+ * Which change a file tab shows: the files a displayed turn changed, read
+ * from the capture's snapshots. Only references — the viewer re-reads them,
+ * so a restored tab never carries file contents.
+ */
+export interface FileChangeIntent {
+  sessionId: string;
+  /** The displayed turn's anchor entry (its user message). */
+  anchorEntryId: string;
+  /** The branch leaf the turn was shown on; the detail stays on that branch after a navigation elsewhere. */
+  leafId?: string | null;
+}
 
 export interface FileViewerState {
   displayMode: FileViewerDisplayMode;

@@ -312,6 +312,20 @@ async function assembleServer() {
     sources: [join(rootDir, "node_modules", "jiti")],
     stagedNodeModulesDir,
   });
+  // The file-changes store lock (lib/file-changes/writer.mjs) is
+  // proper-lockfile. The pi child loads that module as plain .mjs beside the
+  // assets, so its bare import resolves in the staged node_modules at
+  // runtime; webpack bundles the host's own uses, and the copy the tracer
+  // ships arrives only through the pi SDK's dependency list. Stage the
+  // package (its nested `retry` included) and its two hoisted runtime
+  // dependencies explicitly, so the child's lock never depends on that list.
+  for (const name of ["proper-lockfile", "graceful-fs", "signal-exit"]) {
+    await stageCompletePackage({
+      name,
+      sources: [join(rootDir, "node_modules", name)],
+      stagedNodeModulesDir,
+    });
+  }
 
   // sharp (pulled in by Next's production image optimizer) ships glibc and
   // musl builds of its native libvips on Linux. The AppImage bundler's
@@ -384,6 +398,17 @@ async function assembleServer() {
   for (const asset of extensionAssets) {
     if (!asset.endsWith(".mjs")) continue;
     await copyFile(join(extensionAssetsSource, asset), join(extensionAssetsDestination, asset));
+  }
+  // The file-changes asset imports its engine and store from lib/file-changes
+  // (plain JS shared with the host's reader) through a relative path, which
+  // the tracer cannot follow either; stage the same files beside it.
+  const fileChangesSource = join(rootDir, "lib", "file-changes");
+  const fileChangesDestination = join(serverResourcesDir, "lib", "file-changes");
+  await mkdir(fileChangesDestination, { recursive: true });
+  for (const name of await readdir(fileChangesSource)) {
+    // Tests and the test fixtures' other process never load in the app.
+    if (!name.endsWith(".mjs") || name.endsWith(".test.mjs") || name.endsWith(".fixture.mjs")) continue;
+    await copyFile(join(fileChangesSource, name), join(fileChangesDestination, name));
   }
 
   const staticSource = join(desktopBuildDir, "static");

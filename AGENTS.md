@@ -62,6 +62,7 @@ Typecheck: `node_modules/.bin/tsc --noEmit` · Lint: `npm run lint`
   test process; trust fixtures must not inherit the user's ancestor skills. Await
   session shutdown before deleting MCP working directories. Real PTY integration
   runs in a child process; fake-clock tests use a controlled PTY.
+- **Slow lazy imports were observed in `next dev`.** Some diff/highlighter chunks waited about 15 s before their requests were sent, while the actual response took milliseconds. The page has several SSE streams and HMR; connection scheduling and background-tab throttling are hypotheses to isolate, not a proven explanation for every delay. The diff view shows an explicit highlighter-loading state (`components/FileChangeDiffImpl.tsx`). Compare Resource Timing/CDP queue, response and transfer phases, and measure production separately; do not assume a successful production build proves this latency absent.
 - **`next dev` rewrites `AGENTS.md`**: it appends a "This is NOT the Next.js you know" block
   to this file on every start. Remove only that generated block before committing; review generated
   additions separately and never reset the entire file to discard development output.
@@ -97,6 +98,7 @@ app/api/
   agent/running/route.ts          GET currently-running session ids
   agent/running/events/route.ts   GET SSE stream of currently-running session ids
   agent/tasks/route.ts            GET live task snapshots (running step, waiting dialogs, last outcome) for the Tasks page
+  sessions/[id]/file-changes/      GET a session's changes per displayed turn (captured snapshots, else the transcript's account); detail?anchor&path= one change's parsed diff
   calendar/route.ts               GET ?from=&to= (ms) prompts per session, scheduled runs and planned slots for the Tasks calendar
   remote-access/route.ts          GET/PUT Tailscale remote-access setting (PUT only from loopback)
   network-proxy/route.ts          GET/PUT the app's HTTP proxy setting (PUT only from this computer); test/route.ts POST a connection test
@@ -137,6 +139,7 @@ app/api/
   artifacts/file/route.ts         GET ?path= one written/edited file's calls | ?session=&toolCallId= a write's content
 
 lib/
+  file-changes/        a turn's file changes: capture engine (runs in the pi child), sidecar store + quota, net diff, turn mapping, read models
   agent-client.ts      typed fetch helper for /api/agent commands
   artifacts.ts         `:::artifact` scanner, markdown encoding, version collection
   artifact-store.ts    client store shared by ChatWindow, message cards and the artifact panel
@@ -226,6 +229,7 @@ Read the doc for the area you touch before changing it. Upstream docs (no prefix
 - [subagents.md](docs/agents/subagents.md): removed with the CLI engine (M4) — the pi-subagents package runs its own children inside the pi child process; `lib/subagents.ts` keeps the legacy marker readers the session routes use.
 - [fork-tools-subagents.md](docs/agents/fork-tools-subagents.md) § restricted API: the pi-subagents fleet monitor — `app/api/agent/[id]/subagents`, `lib/pi-subagents-rpc.ts`, `lib/pi-subagents-view.ts`, the `subagentsEventBus` on the wrapper, `components/SubagentFleetPanel.tsx`.
 - [scheduled-tasks.md](docs/agents/scheduled-tasks.md): scheduled tasks (the Scheduled page): server-side scheduler and its lease, catch-up and overlap rules, read-only default, the run index that hides runs from the project tree, why shared state is on `globalThis`. Files: `lib/scheduled-tasks/**`, `app/api/scheduled-tasks/**`, `instrumentation-node.ts`, `hooks/useScheduledTasks.ts`, `components/scheduled/**`, the Scheduled row in `components/SessionSidebar.tsx`, the page overlay in `components/AppShell.tsx`.
+- [file-changes.md](docs/agents/file-changes.md): a turn's file changes with before/after snapshots — the capture extension inside the pi child (`tool_call` preimage, `tool_result` postimage, manifest-window detection for shell changes, scope and credential rules, run/entry ids, failure states), the sidecar store, its proper-lockfile session lock and run-token lease (a run publishes its lease under the same lock the collector deletes under; one that cannot is not captured and says so), its quota and the fork-history hand-over a session deletion confirms before it deletes (a busy store defers the deletion: `409`/`deferred`, never an orphaned fork), with the windows it does not close, the read API and its authorization, the browser-safe `patch-adapters.ts` the chat's tool-call cards import (never the server-side `legacy.ts`), the written-files card gated in `MessageView` (shell-only, delete-only and no-answer turns), @pierre/diffs as the only diff engine/renderer, the viewer's Changes mode and the @pierre/trees changed-files navigation (the project tree itself is untouched). Files: `lib/file-changes/**`, `lib/pi-rpc/assets/pi-web-file-changes.mjs`, `app/api/sessions/[id]/file-changes/**`, `components/FileChangeDiff*.tsx`, `components/ChangedFilesTree.tsx`, `components/TurnWrittenFiles.tsx`, the card gate in `components/MessageView.tsx`, `hooks/useSessionFileChanges.ts`, `hooks/useDiffViewMode.ts`, the Changes mode of `components/FileViewer.tsx`, `components/file-tab-state.ts`, `lib/workspace-state.ts`.
 - [artifacts.md](docs/agents/artifacts.md): inline HTML/SVG/React previews and `:::artifact` blocks, output vs process files on the Artifacts page: what renders where, the sandbox rules and the desktop `about:srcdoc` allowance, the auto-run rule for scripted pages, the bundled React runtime (inlined, because sandboxed frames cannot reach localhost; `npm run preview-runtime` regenerates it), the fix flow and the prompt switch, the cross-session Artifacts page. Files: `lib/artifacts.ts`, `lib/artifact-store.ts`, `lib/artifact-index.ts`, `lib/file-output-role.ts`, `lib/artifact-file-roles.ts`, `lib/artifact-favorites.ts`, `components/artifacts/**`, `lib/html-preview.ts`, `lib/html-preview-stream.ts`, `lib/preview-theme-kit.ts`, `lib/artifact-settings.ts`, `lib/pi-rpc/assets/pi-web-artifacts.mjs`, `hooks/useArtifactPublisher.ts`, `hooks/useHtmlPreviewFrame.ts`, `lib/preview-runtime.ts`, `scripts/build-preview-runtime.mjs`, `public/preview-runtime/`, `components/Artifact*.tsx`, `components/HtmlPreview*.tsx`, `components/artifact-tabs.ts`, `app/api/artifacts/**`, `is_inline_frame_document` in `src-tauri/src/lib.rs`.
 - [remote-relay.md](docs/remote-relay.md): the end-to-end encrypted relay (Noise IK over a dumb relay, phone shell + tunnel service worker, pairing, request mark). Files: `lib/relay/**`, `relay/` (server, Docker), `relay-shell/` (`npm run relay:shell`), `app/api/relay/**`, `components/RelaySection.tsx`, `e2e/relay.mjs`; deploying: [remote-relay-deploy.md](docs/remote-relay-deploy.md). A request carrying the relay mark comes from a paired phone: it is never local (`isLocalRequest`), and local-only routes must ask `isLocalRequest()`, never a loopback Host.
 - [client-platform.md](docs/agents/client-platform.md): mobile software keyboard and viewport height, completion sound. Files: `hooks/useViewportHeight.ts`, `hooks/useAudio.ts`, the keyboard-open CSS.
@@ -259,6 +263,7 @@ Each one undid a real regression; the linked note has the reasoning.
 - Manual-code OAuth handshake tokens are `crypto.randomUUID()`. The auth throttle stays global, and its reset window stays longer than the max delay. ([fork-files-security](docs/agents/fork-files-security.md))
 - No literal `homedir()` in session-scanner fs calls; use `userHome()`. ([fork-sessions](docs/agents/fork-sessions.md))
 - Child UI raised before the wrapper's relay exists is held by `beginUiAttachWindow()`: replay in arrival order, cancel (never approve) on deadline/overflow/exit/`close()`/`kill()`. ([fork-sessions](docs/agents/fork-sessions.md))
+- A turn's file-change history is captured in the child from public lifecycle events only (`tool_call` before execution, `tool_result` after), stored under `<agentDir>/pi-web/file-changes/`, and read back through a turn and a path the session authorizes; never fill a missing preimage from the disk or `HEAD`, never claim a manifest-window change as the agent's, never show a failed capture as "no changes". ([file-changes](docs/agents/file-changes.md))
 - `autoRetryEnabled` starts **undefined** on the CLI engine (`get_state` has no such field); only `set_auto_retry` or an `auto_retry_start` event sets it. ([fork-sessions](docs/agents/fork-sessions.md))
 - Native-dialog routes (`/api/desktop/*`, `?type=import`) require the per-process desktop token; never a static token or User-Agent check. `read-images` derives its cap from `MAX_ATTACHED_IMAGES`. ([fork-desktop](docs/agents/fork-desktop.md))
 - Open local paths with `explorer.exe` on Windows, never `cmd.exe /C start`. ([fork-desktop](docs/agents/fork-desktop.md))
@@ -332,13 +337,3 @@ changes to shared choices also run `node e2e/option-controls.mjs`.
 --accent --user-bg --tool-bg
 --font-mono
 ```
-
-<!-- BEGIN:nextjs-agent-rules -->
-
-# This is NOT the Next.js you know
-
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
-
-This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
-
-<!-- END:nextjs-agent-rules -->

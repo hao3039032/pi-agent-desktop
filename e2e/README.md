@@ -64,6 +64,20 @@ Coverage:
 - The MCP manager renders configured servers in a master-detail layout and
   never shows credential-bearing HTTP query strings.
 
+- A chat card's written-file row opens the side panel on that turn's change:
+  unified/split layouts, wrap, Source versus the captured history, detected and
+  interrupted states, a legacy fragment, and a cold start that restores the
+  same change from stored references (`node e2e/file-change-review.mjs`).
+- The file panel's changed-files tree (@pierre/trees) shows the Git changes and
+  the selected turn's files with status and counts, opens the right diff context
+  by mouse and keyboard, hosts the app's menu, switches to the flat list with
+  the same rule, and leaves the project tree's lazy load and outside-link
+  approval untouched (`node e2e/changed-files-tree.mjs`).
+
+Both run against a fixture bundle without the dev server. Set
+`E2E_BROWSER_EXECUTABLE=/path/to/chrome` to use a system Chrome with a
+throwaway profile when Playwright's own browser is not installed.
+
 Model prompts, live model streaming, and agent execution are outside this suite.
 Failures save a screenshot, Playwright trace, and server log under
 `test-results/e2e/`; CI uploads that directory. Open a trace with

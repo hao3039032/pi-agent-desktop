@@ -125,6 +125,11 @@ export function resolveArtifactsExtensionPath(): string {
   return resolveAssetPath("pi-web-artifacts.mjs");
 }
 
+/** The file-changes capture extension (assets/pi-web-file-changes.mjs), same layout rules as the bridge. */
+export function resolveFileChangesExtensionPath(): string {
+  return resolveAssetPath("pi-web-file-changes.mjs");
+}
+
 /** A shipped extension asset next to the server code (bridge, chat policy). */
 function resolveAssetPath(file: string): string {
   if (process.env.PI_WEB_BRIDGE_EXTENSION && file === "pi-web-bridge.mjs") {
@@ -356,6 +361,11 @@ export async function startCliRpcSessionFromManager(
   // chat-only pin passes --no-extensions, but an explicit --extension loads
   // anyway, which is how the bridge itself stays live there.
   args.push("--extension", resolveArtifactsExtensionPath());
+  // The file-changes capture must see every tool call of every session kind
+  // from inside the child: its preimage is read in `tool_call`, before the
+  // tool runs, which no host-side notification can do. An explicit
+  // --extension also loads under the chat-only pin's --no-extensions.
+  args.push("--extension", resolveFileChangesExtensionPath());
   // The shell mapping reads the same settings.json the in-process engine
   // reads (resolveActiveToolNames), so a pinned `bash` follows the powershell
   // switch instead of enabling both shells.

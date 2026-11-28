@@ -12,6 +12,10 @@ import { countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantB
 import { buildComposerHistory } from "@/lib/composer-history";
 import { ConversationFind } from "./ConversationFind";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
+import { refreshSessionFileChanges } from "@/lib/file-changes/client";
+import { useSessionFileChanges } from "@/hooks/useSessionFileChanges";
+import type { FileChangeIntent } from "@/lib/file-viewer-state";
+import type { TurnChangeSummary } from "@/lib/file-changes/types";
 import { buildQuotedSelection } from "@/lib/quoted-selection";
 import { MessageView } from "./MessageView";
 import { useReportDesktopReady } from "./desktop";
@@ -106,6 +110,8 @@ interface Props {
   projectOptions?: string[];
   onProjectChange?: (projectRoot: string) => void;
   onOpenFile?: (filePath: string, page?: number) => void;
+  /** Open a file on the change a displayed turn made to it (the capture's before/after). */
+  onOpenFileChange?: (filePath: string, intent: FileChangeIntent) => void;
   /** Fired after non-image drops are copied into the session cwd (so the explorer can refresh). */
   onProjectFilesImported?: () => void;
   /** Open the provider/auth configuration modal (offered by the scope-warning banner). */
@@ -294,7 +300,7 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = fa
   );
 }
 
-export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, workspaceUnavailable, onRecheckWorkspace, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onOpenModelsConfig, onContextUsageChange, onOpenFile, onOpenSession, panel = false, onSideSession, onSelectProject, projectOptions, onProjectChange, onProjectFilesImported, quoteSelectionEnabled = true, conversationNavigatorEnabled = true, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio }: Props) {
+export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, workspaceUnavailable, onRecheckWorkspace, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onOpenModelsConfig, onContextUsageChange, onOpenFile, onOpenFileChange, onOpenSession, panel = false, onSideSession, onSelectProject, projectOptions, onProjectChange, onProjectFilesImported, quoteSelectionEnabled = true, conversationNavigatorEnabled = true, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio }: Props) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const chatOnly = workspaceKind === "chat" || session?.workspaceKind === "chat";
@@ -316,7 +322,9 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
       playDoneSoundRef.current();
     }
     onAgentEnd?.(end);
-  }, [completionNotificationsEnabled, onAgentEnd]);
+    // The run wrote its change records before it settled; the cards re-read them now.
+    if (session?.id) refreshSessionFileChanges(session.id);
+  }, [completionNotificationsEnabled, onAgentEnd, session?.id]);
 
   const initialScrollPositionRef = useRef(searchTarget ? null : initialScrollPosition ?? null);
   const [pendingScrollRestore, setPendingScrollRestore] = useState<Extract<ChatScrollPosition, { atBottom: false }> | null>(() => {
@@ -872,6 +880,11 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
   // from the server-classified session, never from a path it builds itself.
   const chatFolderCwd = chatOnly && session?.chatFolder ? session.cwd : undefined;
   const openFile = chatOnly ? (chatFolderCwd ? onOpenFile : undefined) : onOpenFile;
+  const openFileChange = chatOnly ? (chatFolderCwd ? onOpenFileChange : undefined) : onOpenFileChange;
+  // The loaded context's leaf is part of the key: a branch navigation reloads
+  // the context, and the change list with it, on the branch now shown.
+  const sessionChanges = useSessionFileChanges(session?.id ?? sessionIdRef.current, entryIds.at(-1) ?? "");
+  const turnChangesByAnchor = useMemo(() => new Map((sessionChanges?.list?.turns ?? []).map((turn) => [turn.anchorEntryId, turn])), [sessionChanges?.list]);
   const dropBusyRef = useRef(false);
   const dropZoneRef = useRef<HTMLDivElement | null>(null);
   const dropGenerationRef = useRef(0);
@@ -1645,7 +1658,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                 if (idx === lastUserIdx) { (lastUserMsgRef as { current: HTMLDivElement | null }).current = el; }
               };
 
-              const renderMessage = (idx: number, options: { attachRef?: boolean; keyPrefix?: string; messageOverride?: AgentMessage; showTimestamp?: boolean; writtenFiles?: WrittenFile[]; recoverTruncation?: boolean } = {}): ReactNode => {
+              const renderMessage = (idx: number, options: { attachRef?: boolean; keyPrefix?: string; messageOverride?: AgentMessage; showTimestamp?: boolean; writtenFiles?: WrittenFile[]; turnChanges?: TurnChangeSummary[]; turnAnchorEntryId?: string; turnLeafId?: string | null; turnHistoryNote?: string; changesOnly?: boolean; recoverTruncation?: boolean } = {}): ReactNode => {
                 const msg = options.messageOverride ?? messages[idx];
                 // C1: a side chat's hidden boundary message is drawn as the line where it starts.
                 if (msg.role === "custom" && msg.customType === SIDE_BOUNDARY_MESSAGE_TYPE) return <SideChatDivider key="side-chat-divider" />;
@@ -1691,6 +1704,11 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                     prevTimestamp={idx > 0 ? (messages[idx - 1] as AgentMessage & { timestamp?: number }).timestamp : undefined}
                     sessionId={session?.id ?? sessionIdRef.current ?? undefined}
                     writtenFiles={options.writtenFiles}
+                    turnChanges={options.turnChanges}
+                    turnAnchorEntryId={options.turnAnchorEntryId}
+                    turnHistoryNote={options.turnHistoryNote}
+                    changesOnly={options.changesOnly}
+                    onOpenChange={openFileChange}
                     onCompact={options.recoverTruncation ? handleCompact : undefined}
                     isCompacting={options.recoverTruncation ? isCompacting : undefined}
                     compactError={options.recoverTruncation ? compactError : undefined}
@@ -1791,16 +1809,40 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                   );
                 }
 
+                // Each tool call is stored as its own assistant entry, so the
+                // final answer alone carries no record of what the turn wrote.
+                // Gather the turn's assistant blocks and derive the file list
+                // from the write/edit calls among them.
+                const writtenFiles = finalAssistant ? getTurnWrittenFiles(finalAssistant, messages.slice(userIdx + 1, finalAssistantIdx + 1), toolResultsMap, messageCwd) : [];
+                const turnAnchorEntryId = hasAnchor ? entryIds[userIdx] : undefined;
+                const turnLeafId = entryIds.at(-1) ?? null;
+                const turnChangeList = finalAssistant && turnAnchorEntryId ? turnChangesByAnchor.get(turnAnchorEntryId) : undefined;
+                // A turn shown from the transcript alone while the store pruned history: say so, never "no changes".
+                const turnHistoryNote = turnChangeList?.changes.every((change) => change.source === "legacy") && sessionChanges?.list?.store?.prunedAt
+                  ? t("fileChange.historyPruned")
+                  : undefined;
+
                 if (finalAnswerMessage && finalAssistant) {
-                  // Each tool call is stored as its own assistant entry, so the
-                  // final answer alone carries no record of what the turn wrote.
-                  // Gather the turn's assistant blocks and derive the file list
-                  // from the write/edit calls among them.
-                  const writtenFiles = getTurnWrittenFiles(finalAssistant, messages.slice(userIdx + 1, finalAssistantIdx + 1), toolResultsMap, messageCwd);
                   rendered.push(renderMessage(finalAssistantIdx, {
                     messageOverride: finalAnswerMessage,
                     writtenFiles,
+                    turnChanges: turnChangeList?.changes,
+                    turnAnchorEntryId,
+                    turnLeafId,
+                    turnHistoryNote,
                     recoverTruncation: endIdx === messages.length && !streamState.isStreaming && !hasAssistantAnswer(finalAnswerMessage),
+                  }));
+                } else if (finalAssistant && (writtenFiles.length > 0 || (turnChangeList?.changes.length ?? 0) > 0)) {
+                  // No text answer to hang the card under (a shell-only or
+                  // delete-only turn, or a run still without its reply): the
+                  // card alone closes the turn, under the last assistant entry.
+                  rendered.push(renderMessage(finalAssistantIdx, {
+                    changesOnly: true,
+                    writtenFiles,
+                    turnChanges: turnChangeList?.changes,
+                    turnAnchorEntryId,
+                    turnLeafId,
+                    turnHistoryNote,
                   }));
                 }
 

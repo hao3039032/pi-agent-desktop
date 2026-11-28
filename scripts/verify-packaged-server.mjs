@@ -119,14 +119,35 @@ async function main() {
   // check), the artifacts guide owns the prompt section behind Settings ›
   // General › Chat, and resolveAssetPath throws at session start when either
   // is absent.
-  for (const asset of ["pi-web-bridge.mjs", "pi-web-artifacts.mjs", "pi-web-chat.mjs"]) {
+  for (const asset of ["pi-web-bridge.mjs", "pi-web-artifacts.mjs", "pi-web-chat.mjs", "pi-web-file-changes.mjs"]) {
     const staged = join(serverDir, "lib", "pi-rpc", "assets", asset);
     if (!existsSync(staged)) {
       fail(`the staged server is missing the child extension asset ${asset} (${staged}); prepare-desktop must stage lib/pi-rpc/assets.`);
       return;
     }
   }
-  console.log("assets: the staged child extension assets (bridge, artifacts guide, chat policy) are present.");
+  // The capture asset reaches its engine through a relative import into
+  // lib/file-changes; a missing module fails the extension load at session
+  // start, and the host's change API reads the same store contract.
+  for (const shared of ["contract.mjs", "writer.mjs", "manifest.mjs", "capture.mjs"]) {
+    const staged = join(serverDir, "lib", "file-changes", shared);
+    if (!existsSync(staged)) {
+      fail(`the staged server is missing the file-changes module ${shared} (${staged}); prepare-desktop must stage lib/file-changes/*.mjs.`);
+      return;
+    }
+  }
+  // The store lock the capture takes is proper-lockfile, resolved by the pi
+  // child from the staged node_modules at runtime (prepare-desktop.mjs stages
+  // it explicitly): a missing package fails the capture's module load at
+  // session start, and with it every before/after snapshot.
+  for (const name of ["proper-lockfile", "graceful-fs", "signal-exit"]) {
+    const staged = join(serverDir, "node_modules", ...name.split("/"), "package.json");
+    if (!existsSync(staged)) {
+      fail(`the staged server is missing ${name}, which the file-changes capture's store lock imports (${staged}); prepare-desktop must stage proper-lockfile and its runtime dependencies.`);
+      return;
+    }
+  }
+  console.log("assets: the staged child extension assets (bridge, artifacts guide, chat policy, file-changes capture) are present, with proper-lockfile for the store lock.");
 
   const bedrockError = await importStagedBedrock(nodePath);
   if (bedrockError) {

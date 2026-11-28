@@ -39,7 +39,14 @@ for (const [name, nextName] of [
 
 test("FileViewer forwards watcher state to every viewer implementation", () => {
   const block = functionBlock("FileViewer", "TextFileViewer");
-  assert.equal(block.match(/watchEnabled=\{watchEnabled\}/g)?.length, 5);
+  // Image, audio, video, document, and the text viewer twice: once for a tab
+  // opened on a turn's change (history first, whatever the file's kind) and
+  // once for every other file.
+  assert.equal(block.match(/watchEnabled=\{watchEnabled\}/g)?.length, 6);
+  // The change intent is honoured before the media kinds branch off — unless
+  // the reader asked for the current media preview of that same tab.
+  assert.match(block, /if \(changeIntent && !\(initialDisplayMode === "preview" && \(isImagePath\(filePath\) \|\| isAudioPath\(filePath\) \|\| isVideoPath\(filePath\) \|\| isDocumentPreviewPath\(filePath\)\)\)\) \{\s*return <TextFileViewer[^>]*changeIntent=\{changeIntent\}/);
+  assert.ok(block.indexOf("if (changeIntent &&") < block.indexOf("if (isImagePath(filePath)) {"));
 });
 
 test("TextFileViewer snapshots and restores lightweight tab state", () => {
@@ -48,10 +55,13 @@ test("TextFileViewer snapshots and restores lightweight tab state", () => {
   assert.match(block, /displayMode: requestedInitialDisplayMode/);
   assert.match(block, /viewerStateRef\.current\.displayMode = nextDisplayMode/);
   assert.match(block, /viewerStateRef\.current\.wrapLines = next/);
-  assert.match(block, /viewerStateRef\.current\.scrollTop = event\.currentTarget\.scrollTop/);
-  assert.match(block, /viewerStateRef\.current\.scrollLeft = event\.currentTarget\.scrollLeft/);
-  assert.match(block, /content\.scrollTop = viewerStateRef\.current\.scrollTop/);
-  assert.match(block, /content\.scrollLeft = viewerStateRef\.current\.scrollLeft/);
+  // The pane itself, or the diff's virtualizer inside it, whichever scrolled.
+  assert.match(block, /viewerStateRef\.current\.scrollTop = target\.scrollTop/);
+  assert.match(block, /viewerStateRef\.current\.scrollLeft = target\.scrollLeft/);
+  // A mode or wrap change is reported at once; scrolling throttled, so a cold start restores it.
+  assert.match(block, /const emitScrollState = useCallback\(\(\) => \{/);
+  assert.match(block, /onStateChangeRef\.current\?\.\(\{ \.\.\.viewerStateRef\.current \}\);\n    \}, 400\);/);
+  assert.match(block, /\/\/ Runs after wrapLines changed: the ref already holds the new choice\./);
 });
 
 test("TextFileViewer resolves the preview default before the first content render", () => {
@@ -91,6 +101,6 @@ test("a CSV/TSV preview is its table and a binary file offers only its download 
   assert.match(source, /isDelimitedTable && effectiveDisplayMode === "preview" \? \(\s*<DelimitedTable/);
   assert.match(source, /\) : isBinary \? \([\s\S]*?t\("files\.binaryNoPreview"\)[\s\S]*?getFileApiUrl\(filePath, "download", sourceSessionId\)/);
   // The wrap switch is for text only, and a wide line keeps its number in view.
-  assert.match(source, /effectiveDisplayMode === "source" && !isBinary && \(/);
+  assert.match(source, /\(effectiveDisplayMode === "source" \|\| effectiveDisplayMode === "diff" \|\| effectiveDisplayMode === "change"\) && !isBinary && \(/);
   assert.match(source, /lineNumberStyle=\{wrapLines \? FILE_LINE_NUMBER_STYLE : FILE_PINNED_LINE_NUMBER_STYLE\}/);
 });

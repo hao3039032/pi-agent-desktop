@@ -1,10 +1,12 @@
-import type { FileViewerState } from "@/lib/file-viewer-state";
+import type { FileChangeIntent, FileViewerState } from "@/lib/file-viewer-state";
 import type { Tab } from "./TabBar";
 
 interface OpenFileTabInput {
   fileName: string;
   filePath: string;
-  modeHint?: "diff";
+  modeHint?: "diff" | "source" | "preview";
+  /** Open on a displayed turn's change (snapshots) instead of the file as it is now. */
+  change?: FileChangeIntent;
   page?: number;
   sourceSessionId?: string | null;
   tabId: string;
@@ -12,16 +14,21 @@ interface OpenFileTabInput {
 
 export function openFileTab(tabs: Tab[], input: OpenFileTabInput): Tab[] {
   const existing = tabs.find((tab) => tab.id === input.tabId);
+  // A turn's change is the tab's default when the card asked for it; the
+  // HEAD diff hint otherwise. The tab keeps its intent so the mode stays
+  // reachable after a later plain open of the same file.
+  const initialDisplayMode = input.change ? "change" : input.modeHint;
   if (!existing) {
     return [...tabs, {
       id: input.tabId,
       label: input.fileName,
       filePath: input.filePath,
       sourceSessionId: input.sourceSessionId,
-      initialDisplayMode: input.modeHint,
+      initialDisplayMode,
       page: input.page,
-      viewerState: input.modeHint ? {
-        displayMode: input.modeHint,
+      changeIntent: input.change,
+      viewerState: initialDisplayMode ? {
+        displayMode: initialDisplayMode,
         wrapLines: false,
         scrollTop: 0,
         scrollLeft: 0,
@@ -35,7 +42,10 @@ export function openFileTab(tabs: Tab[], input: OpenFileTabInput): Tab[] {
   );
   const sourceUnchanged = !sourceChanged;
   const pageChanged = existing.page !== input.page;
-  if (sourceUnchanged && !input.modeHint && !pageChanged) return tabs;
+  // An explicit activation — the card's click (its change), or a menu's
+  // "source"/"diff" — always moves the tab to that mode, even when the intent
+  // is the same one the tab already holds: the reader asked for it now.
+  if (sourceUnchanged && !input.modeHint && !input.change && !pageChanged) return tabs;
 
   return tabs.map((tab) => {
     if (tab.id !== input.tabId) return tab;
@@ -49,10 +59,16 @@ export function openFileTab(tabs: Tab[], input: OpenFileTabInput): Tab[] {
       next.page = input.page;
       bumpRevision = true;
     }
-    if (input.modeHint) {
-      next.initialDisplayMode = input.modeHint;
+    if (input.change) {
+      // The same file from another turn is another change; the same turn
+      // asked for again is still an explicit activation.
+      next.changeIntent = input.change;
+    }
+    if (input.change || input.modeHint) {
+      const mode = input.change ? "change" : input.modeHint!;
+      next.initialDisplayMode = mode;
       next.viewerState = {
-        displayMode: input.modeHint,
+        displayMode: mode,
         wrapLines: tab.viewerState?.wrapLines ?? false,
         scrollTop: 0,
         scrollLeft: 0,

@@ -31,11 +31,11 @@ test("model scope warnings can be dismissed and link to provider setup (#48)", a
 
 test("patch diffs in chat follow the diff display setting", async () => {
   const messageView = await read("./MessageView.tsx");
-  const splitPatch = messageView.slice(messageView.indexOf("function SplitPatchView("), messageView.indexOf("function SplitFilesView("));
+  const patchView = messageView.slice(messageView.indexOf("function ToolPatchViewComponent("), messageView.indexOf("function PairedDiffResult("));
   // The setting reaches the view through usePatchLayout; only a phone overrides it (F7).
-  assert.match(splitPatch, /const mode = usePatchLayout\(\);/);
-  assert.match(splitPatch, /<SplitFilesView files=\{files\} mode=\{mode\} \/>/);
-  const layout = messageView.slice(messageView.indexOf("function usePatchLayout("), messageView.indexOf("function ApplyPatchDiffView("));
+  assert.match(patchView, /const layout = usePatchLayout\(\);/);
+  assert.match(patchView, /<FileChangeDiff\s+input=\{\{ kind: "patch", patch: view\.patch \}\}\s+diffStyle=\{layout\}/);
+  const layout = messageView.slice(messageView.indexOf("function usePatchLayout("), messageView.indexOf("function ToolPatchViewComponent("));
   assert.match(layout, /const \{ mode \} = useDiffViewMode\(\);[\s\S]*?return isMobile \? "unified" : mode;/);
 });
 

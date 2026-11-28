@@ -30,6 +30,7 @@ import { samePath } from "@/lib/paths";
 import { moveFolderToTrash } from "@/lib/trash";
 import { replaceFileAtomicSync } from "@/lib/atomic-file";
 import { forgetSessionUiState } from "@/lib/session-ui-state";
+import { pruneFileChangesForSessions, retainFileChangesHistoryForFork } from "@/lib/file-changes/delete-hook";
 
 export async function GET(
   req: Request,
@@ -350,6 +351,39 @@ export async function DELETE(
     }
     const deletedPathKeys = new Set([...deletedPaths.values()].map((path) => sessionPathKey(path)));
 
+    // A child that still shows this session's copied entries (a fork) keeps
+    // reaching its change history through a sidecar link, written before
+    // this file goes with the header chain. The history store taking that
+    // link is confirmed first: when it cannot just now (its lock is another
+    // process's), nothing is deleted or rewritten and the request fails with
+    // a retryable reason — the fork's history stays reachable as it is.
+    const historyBlockers: string[] = [];
+    try {
+      for (const file of readdirSync(dir)) {
+        if (!file.endsWith(".jsonl")) continue;
+        const childPath = join(dir, file);
+        if (deletedPathKeys.has(sessionPathKey(childPath))) continue;
+        try {
+          const childHeader = readSessionHeader(childPath);
+          if (childHeader?.type !== "session" || !childHeader.parentSession) continue;
+          if (sessionPathKey(childHeader.parentSession) !== targetPathKey) continue;
+          if (typeof childHeader.id !== "string") continue;
+          const retention = retainFileChangesHistoryForFork(childHeader.id, id, filePath);
+          if (!retention.ok) historyBlockers.push(`${retention.reason}:${retention.sessionId}`);
+        } catch { /* skip malformed */ }
+      }
+    } catch { /* skip if dir unreadable */ }
+    if (historyBlockers.length > 0) {
+      return NextResponse.json(
+        {
+          error: "The session's change history could not be handed to its fork (the history store is busy); nothing was deleted. Retry the deletion.",
+          code: historyBlockers.every((entry) => entry.startsWith("busy:")) ? "history-retention-busy" : "history-retention-failed",
+          retryable: true,
+        },
+        { status: 409 },
+      );
+    }
+
     // Re-attach all direct children to this session's parent (cascade re-parent)
     // Scan sibling files in the same directory
     try {
@@ -424,6 +458,9 @@ export async function DELETE(
       console.warn(`[pi-web] could not clear the sidebar state of deleted session ${id}: ${error instanceof Error ? error.message : String(error)}`);
     }
     invalidateSessionListCache();
+    // The deleted sessions' change history goes with them (records and the
+    // blobs only they referenced), through the same seam the bulk delete uses.
+    await pruneFileChangesForSessions([...deletedSessionIds]);
     let folderTrashed = false;
     if (trashChatFolder && sessionCwd && isChatFolderPath(sessionCwd) && existsSync(sessionCwd)) {
       const stillUsed = sessions.some((session) => (

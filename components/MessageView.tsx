@@ -9,14 +9,18 @@ import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useDiffViewMode } from "@/hooks/useDiffViewMode";
+import { useTheme } from "@/hooks/useTheme";
+import { FileChangeDiff } from "./FileChangeDiff";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
 import { getAssistantErrorMessage, getThinkingPreview, hasAssistantAnswer, isAssistantTruncated, isEmptyThinkingBlock } from "@/lib/message-display";
-import { diffGapLabel, parseUnifiedPatch, type SplitDiffCell, type SplitDiffFile } from "@/lib/patch";
-import { applyPatchPreviewToFiles, applyPatchResultHasFailures, extractApplyPatchPaths, getApplyPatchInputText, parseApplyPatchInput } from "@/lib/apply-patch";
+import { toolCallDiffPatch } from "@/lib/file-changes/patch-adapters";
+import { applyPatchResultHasFailures, extractApplyPatchPaths, getApplyPatchInputText } from "@/lib/apply-patch";
 import { isApplyPatchToolName, isEditToolName, isWriteToolName } from "@/lib/tool-names";
 import { isToolCallExpanded, setToolCallExpanded } from "@/lib/tool-call-expansion";
 import { isThinkingExpandedByDefault, THINKING_EXPANDED_EVENT } from "@/lib/thinking-expansion-preference";
 import { TurnWrittenFiles } from "./TurnWrittenFiles";
+import type { FileChangeIntent } from "@/lib/file-viewer-state";
+import type { TurnChangeSummary } from "@/lib/file-changes/types";
 import type { WrittenFile } from "@/lib/turn-written-files";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { splitAttachedFiles } from "@/lib/chat-attachments";
@@ -221,6 +225,19 @@ interface Props {
    * final answer text-only.
    */
   writtenFiles?: WrittenFile[];
+  /** The capture's list for this turn, when the session has one; the card prefers its numbers. */
+  turnChanges?: TurnChangeSummary[];
+  /** The displayed turn's anchor entry, for opening a row on that turn's change. */
+  turnAnchorEntryId?: string;
+  turnLeafId?: string | null;
+  turnHistoryNote?: string;
+  onOpenChange?: (filePath: string, intent: FileChangeIntent) => void;
+  /**
+   * Render only the turn's file-change card for this assistant message: a
+   * turn whose last assistant entry holds tool calls and no text has no
+   * answer bubble to hang the card under, and the card must still show.
+   */
+  changesOnly?: boolean;
   onCompact?: () => void;
   isCompacting?: boolean;
   compactError?: string | null;
@@ -293,7 +310,7 @@ function haveSameRelevantToolResults(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, onOpenSession, entryId, searchBlock, onFork, forking, onEditContent, editDisabled, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, onCompact, isCompacting, compactError }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, onOpenSession, entryId, searchBlock, onFork, forking, onEditContent, editDisabled, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnChanges, turnAnchorEntryId, turnLeafId, turnHistoryNote, onOpenChange, changesOnly, onCompact, isCompacting, compactError }: Props) {
   const turnImageTarget = useContext(TurnImageTargetContext);
   const generatedImage = customGeneratedImage(message);
   if (generatedImage) {
@@ -303,7 +320,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
     return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forking={forking} onEditContent={onEditContent} editDisabled={editDisabled} onCancelEdit={onCancelEdit} isEditing={isEditing} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnChanges={turnChanges} turnAnchorEntryId={turnAnchorEntryId} turnLeafId={turnLeafId} turnHistoryNote={turnHistoryNote} onOpenChange={onOpenChange} changesOnly={changesOnly} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -340,6 +357,12 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
     && prev.showTimestamp === next.showTimestamp
     && prev.prevTimestamp === next.prevTimestamp
     && prev.writtenFiles === next.writtenFiles
+    && prev.turnChanges === next.turnChanges
+    && prev.turnAnchorEntryId === next.turnAnchorEntryId
+    && prev.turnLeafId === next.turnLeafId
+    && prev.turnHistoryNote === next.turnHistoryNote
+    && prev.onOpenChange === next.onOpenChange
+    && prev.changesOnly === next.changesOnly
     && prev.sessionId === next.sessionId
     && prev.onCompact === next.onCompact
     && prev.isCompacting === next.isCompacting
@@ -664,6 +687,12 @@ function AssistantMessageView({
   entryId,
   searchBlock,
   writtenFiles,
+  turnChanges,
+  turnAnchorEntryId,
+  turnLeafId,
+  turnHistoryNote,
+  onOpenChange,
+  changesOnly,
   onCompact,
   isCompacting,
   compactError,
@@ -681,6 +710,19 @@ function AssistantMessageView({
   entryId?: string;
   searchBlock?: AssistantContentBlock;
   writtenFiles?: WrittenFile[];
+  /** The capture's list for this turn, when the session has one; the card prefers its numbers. */
+  turnChanges?: TurnChangeSummary[];
+  /** The displayed turn's anchor entry, for opening a row on that turn's change. */
+  turnAnchorEntryId?: string;
+  turnLeafId?: string | null;
+  turnHistoryNote?: string;
+  onOpenChange?: (filePath: string, intent: FileChangeIntent) => void;
+  /**
+   * Render only the turn's file-change card for this assistant message: a
+   * turn whose last assistant entry holds tool calls and no text has no
+   * answer bubble to hang the card under, and the card must still show.
+   */
+  changesOnly?: boolean;
   onCompact?: () => void;
   isCompacting?: boolean;
   compactError?: string | null;
@@ -810,6 +852,26 @@ function AssistantMessageView({
     return () => clearInterval(id);
   }, [isStreaming]);
 
+  const turnFileCard = (writtenFiles?.length || 0) + (turnChanges?.length || 0) > 0 ? (
+    <TurnWrittenFiles files={writtenFiles ?? []} changes={turnChanges} onOpenFile={onOpenFile} onOpenChange={onOpenChange} sessionId={sessionId} turnAnchorEntryId={turnAnchorEntryId} turnLeafId={turnLeafId} historyNote={turnHistoryNote} />
+  ) : null;
+
+  // A turn that ends in tool calls without a text answer: the card alone,
+  // under the entry that made the changes, so it is found where the turn ends.
+  if (changesOnly) {
+    if (!turnFileCard) return null;
+    return (
+      <div
+        className="message-assistant message-assistant--changes-only"
+        data-message-role="assistant"
+        data-entry-id={entryId}
+        style={{ marginBottom: 16 }}
+      >
+        {turnFileCard}
+      </div>
+    );
+  }
+
   if (blocks.length === 0 && !isStreaming && !providerError && !truncated) return null;
 
   return (
@@ -933,9 +995,7 @@ function AssistantMessageView({
         </div>
       )}
 
-      {writtenFiles && writtenFiles.length > 0 && (
-        <TurnWrittenFiles files={writtenFiles} onOpenFile={onOpenFile} sessionId={sessionId} />
-      )}
+      {turnFileCard}
 
       <div className="message-assistant-footer" style={{
         display: "flex", alignItems: "center", gap: 8, marginTop: 4,
@@ -1137,8 +1197,8 @@ function ToolCallBlock({ block, result, duration, aborted, defaultExpanded, onOp
   const inputStr = getWrittenFileText(block) ?? getToolCallInputText(block);
   const isStreamingInput = block.rawInput !== undefined;
   const isEditTool = isEditToolName(block.toolName);
+  const patchView = toToolPatchView(toolCallDiffPatch(block, result && !result.isError ? result : undefined));
   const resultDiff = result && !result.isError ? getResultDiff(result) : null;
-  const patchFiles = getApplyPatchFiles(block, result);
   const patchLabel = isApplyPatchToolName(block.toolName)
     ? summarizeApplyPatchInput(block)
     : null;
@@ -1256,7 +1316,7 @@ function ToolCallBlock({ block, result, duration, aborted, defaultExpanded, onOp
       </div>
 
       {/* ── Expanded: input args (only when no richer view exists); a codemode script in place of its JSON ── */}
-      {expanded && (isStreamingInput || !isEditTool) && !patchFiles && (
+      {expanded && (isStreamingInput || !isEditTool) && !patchView && (
         <pre
           style={{
             margin: 0,
@@ -1287,25 +1347,25 @@ function ToolCallBlock({ block, result, duration, aborted, defaultExpanded, onOp
       {/* ── A file the chat saved to Downloads — always visible ── */}
       {savedFile && <SavedFileCard file={savedFile} />}
 
-      {/* ── Expanded: applied-patch split diff ── */}
-      {expanded && patchFiles && (
+      {/* ── Expanded: the change the tool reported, as a diff ── */}
+      {expanded && patchView && (
         <div style={{ borderTop: "var(--hairline) solid rgba(34,197,94,0.15)", background: "var(--bg)" }}>
-          <ApplyPatchDiffView files={patchFiles} />
+          <ToolPatchViewComponent view={patchView} />
         </div>
       )}
 
       {/* ── Paired result — only shown when expanded ── */}
-      {expanded && result && patchFiles && isError && (
+      {expanded && result && patchView && isError && (
         <PairedResult
           text={resultText ?? ""}
           isEmpty={resultIsEmpty}
           isError={isError}
         />
       )}
-      {expanded && result && !patchFiles && !codemodeRunning && (
+      {expanded && result && !patchView && !codemodeRunning && (
         resultDiff ? (
           <PairedDiffResult
-            diff={resultDiff}
+            view={{ kind: "text", patchText: resultDiff.text }}
           />
         ) : (!resultIsEmpty || (resultImages.length === 0 && promotedIndices.size === 0)) && (
           <PairedResult
@@ -1319,23 +1379,14 @@ function ToolCallBlock({ block, result, duration, aborted, defaultExpanded, onOp
   );
 }
 
-interface ResultDiff {
-  text: string;
-}
+/** What a tool reported about its change: a unified patch (adapted from its own format), or a document without line numbers. */
+type ToolPatchView = { kind: "patch"; patch: string } | { kind: "text"; patchText: string };
 
-function PairedDiffResult({ diff }: {
-  diff: ResultDiff;
-}) {
-  return (
-    <div
-      style={{
-        borderTop: "var(--hairline) solid rgba(34,197,94,0.15)",
-        background: "var(--bg)",
-      }}
-    >
-      <SplitPatchView text={diff.text} />
-    </div>
-  );
+function toToolPatchView(reported: ReturnType<typeof toolCallDiffPatch>): ToolPatchView | null {
+  if (!reported) return null;
+  if (reported.patch) return { kind: "patch", patch: reported.patch };
+  if (reported.patchText) return { kind: "text", patchText: reported.patchText };
+  return null;
 }
 
 // Two columns of code do not fit a phone; it always reads the patch as one column (upstream #1325).
@@ -1345,256 +1396,39 @@ function usePatchLayout(): "split" | "unified" {
   return isMobile ? "unified" : mode;
 }
 
-function ApplyPatchDiffView({ files }: { files: SplitDiffFile[] }) {
-  const mode = usePatchLayout();
-  return <SplitFilesView files={files} mode={mode} />;
+/**
+ * A tool call's change, rendered by @pierre/diffs from the patch the tool
+ * reported (pi's edit patch, an apply_patch preview with line numbers). A
+ * document that carries no line numbers (apply_patch's V4A input before the
+ * result arrives) is shown as text: a hunk header cannot be invented.
+ */
+function ToolPatchViewComponent({ view }: { view: ToolPatchView }) {
+  const { theme } = useTheme();
+  const layout = usePatchLayout();
+  if (view.kind === "patch") {
+    return (
+      <FileChangeDiff
+        input={{ kind: "patch", patch: view.patch }}
+        diffStyle={layout}
+        theme={theme}
+        wrap
+        className="tool-patch-diff"
+        style={{ maxHeight: 560, overflowY: "auto", background: "var(--bg)" }}
+      />
+    );
+  }
+  return <PatchTextView text={view.patchText} />;
 }
 
-function SplitPatchView({ text }: { text: string }) {
-  const mode = usePatchLayout();
-  const files = useMemo(() => parseUnifiedPatch(text), [text]);
-  if (!files) return <PatchTextView text={text} />;
-  return <SplitFilesView files={files} mode={mode} />;
-}
-
-function SplitFilesView({ files, mode = "split" }: { files: SplitDiffFile[]; mode?: "split" | "unified" }) {
-  const { t } = useI18n();
-  const showFileHeaders = files.length > 1;
-  const unified = mode === "unified";
-
-  return (
-    <div style={{ maxHeight: 560, overflowY: "auto", overflowX: "hidden", background: "var(--bg)" }}>
-      {files.map((file, fileIndex) => (
-        <div
-          key={fileIndex}
-          style={{
-            minWidth: 0,
-            borderTop: fileIndex === 0 ? "none" : "1px solid var(--border)",
-            fontFamily: "var(--font-mono)",
-            fontSize: "calc(12px + var(--chat-font-size-offset, 0px))",
-            lineHeight: 1.55,
-          }}
-        >
-          {showFileHeaders && (
-            unified ? (
-              <div
-                style={{
-                  position: "sticky",
-                  top: 0,
-                  zIndex: 1,
-                  background: "var(--bg-panel)",
-                  borderBottom: "var(--hairline) solid var(--border)",
-                }}
-              >
-                <SplitDiffHeader title={file.newPath || file.oldPath || t("i18n.after")} side="right" />
-              </div>
-            ) : (
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
-                  position: "sticky",
-                  top: 0,
-                  zIndex: 1,
-                  background: "var(--bg-panel)",
-                  borderBottom: "var(--hairline) solid var(--border)",
-                }}
-              >
-                 <SplitDiffHeader title={file.oldPath || t("i18n.before")} side="left" />
-                 <SplitDiffHeader title={file.newPath || t("i18n.after")} side="right" />
-              </div>
-            )
-          )}
-
-          {unified ? (
-            <div>
-              {file.rows.flatMap((row, rowIndex) => {
-                if (row.type === "hunk") return [];
-                if (row.type === "gap") return [<DiffGapRow key={`${rowIndex}-g`} count={row.count} />];
-                const cells = [];
-                const { left, right } = row;
-                if (left.type === "removed") {
-                  cells.push(<UnifiedDiffLine key={`${rowIndex}-l`} cell={left} />);
-                }
-                if (right.type === "added") {
-                  cells.push(<UnifiedDiffLine key={`${rowIndex}-r`} cell={right} />);
-                }
-                if (left.type === "context" && right.type === "context") {
-                  cells.push(<UnifiedDiffLine key={`${rowIndex}-c`} cell={right} />);
-                }
-                return cells;
-              })}
-            </div>
-          ) : (
-            <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)" }}>
-              {file.rows.map((row, rowIndex) => {
-                if (row.type === "hunk") {
-                  return null;
-                }
-                if (row.type === "gap") {
-                  return <DiffGapRow key={rowIndex} count={row.count} spanBoth />;
-                }
-
-                return (
-                  <div key={rowIndex} style={{ display: "contents" }}>
-                    <SplitDiffCellView cell={row.left} side="left" />
-                    <SplitDiffCellView cell={row.right} side="right" />
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** Unchanged lines a patch leaves out between two hunks (upstream #1304). */
-function DiffGapRow({ count, spanBoth }: { count: number | null; spanBoth?: boolean }) {
-  const { t } = useI18n();
-  return (
-    <div className="patch-diff-gap" style={spanBoth ? { gridColumn: "1 / -1" } : undefined}>
-      {count === null ? "⋯" : diffGapLabel(count, t)}
-    </div>
-  );
-}
-
-function UnifiedDiffLine({ cell }: { cell: SplitDiffCell }) {
-  const bg =
-    cell.type === "added"
-      ? "rgba(34,197,94,0.12)"
-      : cell.type === "removed"
-      ? "rgba(248,113,113,0.13)"
-      : "transparent";
-  const marker =
-    cell.type === "added" ? "+" : cell.type === "removed" ? "-" : " ";
-  const markerColor =
-    cell.type === "added" ? "var(--success)" : cell.type === "removed" ? "var(--danger)" : "var(--text-dim)";
-
-  return (
-    <div style={{ display: "flex", minWidth: 0, background: bg }}>
-      <span
-        style={{
-          width: 42,
-          padding: "0 6px",
-          textAlign: "right",
-          color: "var(--text-dim)",
-          userSelect: "none",
-          background: "var(--bg-panel)",
-          borderRight: "var(--hairline) solid var(--border)",
-          flexShrink: 0,
-        }}
-      >
-        {cell.lineNo ?? ""}
-      </span>
-      <span
-        style={{
-          width: 18,
-          padding: "0 5px",
-          color: markerColor,
-          userSelect: "none",
-          fontWeight: cell.type === "context" ? 400 : 700,
-          flexShrink: 0,
-        }}
-      >
-        {marker}
-      </span>
-      <span
-        style={{
-          flex: 1,
-          minWidth: 0,
-          padding: "0 10px 0 0",
-          color: "var(--text)",
-          whiteSpace: "pre-wrap",
-          overflowWrap: "anywhere",
-        }}
-      >
-        {cell.text || " "}
-      </span>
-    </div>
-  );
-}
-
-function SplitDiffHeader({ title, side }: { title: string; side: "left" | "right" }) {
-  return (
-    <div
-      title={title}
-      style={{
-        padding: "5px 10px",
-        color: "var(--text-dim)",
-        borderRight: side === "left" ? "1px solid var(--border)" : "none",
-        overflow: "hidden",
-        textOverflow: "ellipsis",
-        whiteSpace: "nowrap",
-      }}
-    >
-      {title}
-    </div>
-  );
-}
-
-function SplitDiffCellView({ cell, side }: { cell: SplitDiffCell; side: "left" | "right" }) {
-  const bg =
-    cell.type === "added"
-      ? "rgba(34,197,94,0.12)"
-      : cell.type === "removed"
-      ? "rgba(248,113,113,0.13)"
-      : cell.type === "empty"
-      ? "var(--bg-subtle)"
-      : "transparent";
-  const marker =
-    cell.type === "added" ? "+" : cell.type === "removed" ? "-" : " ";
-  const markerColor =
-    cell.type === "added" ? "var(--success)" : cell.type === "removed" ? "var(--danger)" : "var(--text-dim)";
-
+function PairedDiffResult({ view }: { view: ToolPatchView }) {
   return (
     <div
       style={{
-        display: "flex",
-        minWidth: 0,
-        background: bg,
-        borderRight: side === "left" ? "1px solid var(--border)" : "none",
+        borderTop: "var(--hairline) solid rgba(34,197,94,0.15)",
+        background: "var(--bg)",
       }}
     >
-      <span
-        style={{
-          width: 42,
-          padding: "0 6px",
-          textAlign: "right",
-          color: "var(--text-dim)",
-          userSelect: "none",
-          background: "var(--bg-panel)",
-          borderRight: "var(--hairline) solid var(--border)",
-          flexShrink: 0,
-        }}
-      >
-        {cell.lineNo ?? ""}
-      </span>
-      <span
-        style={{
-          width: 18,
-          padding: "0 5px",
-          color: markerColor,
-          userSelect: "none",
-          fontWeight: cell.type === "context" || cell.type === "empty" ? 400 : 700,
-          flexShrink: 0,
-        }}
-      >
-        {marker}
-      </span>
-      <span
-        style={{
-          flex: 1,
-          minWidth: 0,
-          padding: "0 10px 0 0",
-          color: cell.type === "empty" ? "var(--text-dim)" : "var(--text)",
-          whiteSpace: "pre-wrap",
-          overflowWrap: "anywhere",
-        }}
-      >
-        {cell.text || "\u00a0"}
-      </span>
+      <ToolPatchViewComponent view={view} />
     </div>
   );
 }
@@ -1660,30 +1494,6 @@ function PatchTextView({ text }: { text: string }) {
   );
 }
 
-/**
- * Split diff rows for an apply_patch-style tool call.
- *
- * Prefers parsing the V4A patch document from the call input. The extension's
- * applied result preview contains the complete old/new file with unchanged
- * lines, so it is only used as a fallback when the call input is unavailable.
- * A single call may contain several file operations — each becomes its own
- * file section.
- */
-function getApplyPatchFiles(block: ToolCallContent, result?: ToolResultMessage): SplitDiffFile[] | null {
-  if (!isApplyPatchToolName(block.toolName)) return null;
-
-  const fromInput = parseApplyPatchInput(getApplyPatchInputText(block.input, block.rawInput));
-  if (fromInput) return fromInput;
-
-  const details = result && !result.isError ? (result as ToolResultMessage & { details?: unknown }).details : undefined;
-  if (isRecord(details)) {
-    const fromPreview = applyPatchPreviewToFiles(details.preview);
-    if (fromPreview) return fromPreview;
-  }
-
-  return null;
-}
-
 /** Header label listing the files targeted by an apply_patch call. */
 function summarizeApplyPatchInput(block: ToolCallContent): string | null {
   const paths = extractApplyPatchPaths(getApplyPatchInputText(block.input, block.rawInput));
@@ -1691,7 +1501,7 @@ function summarizeApplyPatchInput(block: ToolCallContent): string | null {
   return paths.join(", ").slice(0, 120);
 }
 
-function getResultDiff(result: ToolResultMessage): ResultDiff | null {
+function getResultDiff(result: ToolResultMessage): { text: string } | null {
   const details = (result as ToolResultMessage & { details?: unknown }).details;
   if (!isRecord(details)) return null;
 

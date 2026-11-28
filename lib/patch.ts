@@ -1,5 +1,3 @@
-import type { TranslationParams } from "./i18n/types";
-
 export type SplitDiffCellType = "context" | "removed" | "added" | "empty";
 
 export interface SplitDiffCell {
@@ -149,52 +147,6 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
 
   const parsed = files.filter((file) => file.rows.some((row) => row.type === "line"));
   return parsed.length > 0 ? parsed : null;
-}
-
-/** One line of a single-column diff: old and new numbering, whichever applies. */
-export interface UnifiedDiffLine {
-  type: "context" | "removed" | "added";
-  text: string;
-  oldLineNo: number | null;
-  newLineNo: number | null;
-}
-
-/**
- * One file's rows as a single column. A pair the split view puts side by side
- * becomes two lines, the removed one above the added one, and a context row
- * becomes one line instead of two copies of itself. Hunk headers carry no file
- * content, as in the split view; a gap between hunks stays a gap.
- */
-export function unifiedDiffLines(file: SplitDiffFile): Array<UnifiedDiffLine | SplitDiffGap> {
-  const lines: Array<UnifiedDiffLine | SplitDiffGap> = [];
-  for (const row of file.rows) {
-    if (row.type === "hunk") continue;
-    if (row.type === "gap") {
-      lines.push(row);
-      continue;
-    }
-    if (row.left.type === "context" && row.right.type === "context") {
-      lines.push({
-        type: "context",
-        text: row.right.text,
-        oldLineNo: row.left.lineNo,
-        newLineNo: row.right.lineNo,
-      });
-      continue;
-    }
-    if (row.left.type !== "empty") {
-      lines.push({ type: "removed", text: row.left.text, oldLineNo: row.left.lineNo, newLineNo: null });
-    }
-    if (row.right.type !== "empty") {
-      lines.push({ type: "added", text: row.right.text, oldLineNo: null, newLineNo: row.right.lineNo });
-    }
-  }
-  return lines;
-}
-
-/** A gap row's known count as "N unchanged lines" in the UI language. */
-export function diffGapLabel(count: number, t: (key: string, params?: TranslationParams) => string): string {
-  return count === 1 ? t("diff.unchangedLine") : t("diff.unchangedLines", { count });
 }
 
 function cleanPatchPath(path: string): string {

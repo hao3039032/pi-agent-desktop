@@ -7135,15 +7135,211 @@ html.dark {
 }
 .markdown-body audio.markdown-media { width: min(100%, 420px); }
 
-/* Patch views: unchanged lines a diff leaves out between hunks (F7, upstream #1304). */
-.patch-diff-gap {
-  padding: 2px 10px;
-  color: var(--text-dim);
-  background: var(--bg-panel);
-  border-top: var(--hairline) solid var(--border);
-  border-bottom: var(--hairline) solid var(--border);
-  font-family: var(--font-ui, inherit);
+/* Diffs (@pierre/diffs): the library draws inside its own shadow root from
+   the app's tokens; the host element only takes its place in the layout.
+   A chat patch scrolls inside a capped box, as the hand-written view did. */
+.tool-patch-diff {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+.file-diff-view {
+  display: block;
+  min-height: 100%;
+}
+
+/* File viewer › Changes: what the turn left, with its provenance. */
+.file-change-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px 12px;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+}
+.file-change-side-switch {
+  align-self: flex-start;
+}
+.file-change-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+}
+.file-change-nav-position {
+  min-width: 44px;
+  text-align: center;
+  font-family: var(--font-mono);
   font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+.file-change-nav-line input {
+  width: 84px;
+  height: 22px;
+  padding: 0 6px;
+}
+.file-change-counts-unknown {
+  color: var(--text-dim);
+}
+.file-change-notice .file-viewer-mode-button {
+  margin-left: 8px;
+}
+.file-change-snapshot-text {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.file-change-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+}
+.file-change-title {
+  font-family: var(--font-mono);
+  color: var(--text);
+}
+.file-change-status {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-selected);
+  color: var(--text);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+}
+.file-change-status.is-added { color: var(--success); }
+.file-change-status.is-deleted { color: var(--danger); }
+.file-change-status.is-renamed { color: #60a5fa; }
+.file-change-status.is-unavailable,
+.file-change-status.is-binary,
+.file-change-status.is-oversize,
+.file-change-status.is-partial,
+.file-change-status.is-post-only { color: var(--text-muted); }
+.file-change-flag,
+.file-change-note {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  border: var(--hairline) solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+}
+.file-change-flag.is-warning {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+}
+.file-change-virtualizer {
+  flex: 1;
+  min-height: 0;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.file-change-diff {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+/* While the diff library's syntax highlighter loads (its backend is a lazy
+   load), and if it fails: the same box as the diff, saying so instead of a
+   blank pane. */
+.file-change-highlighter {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  color: var(--text-muted);
+  font-size: var(--fs-body);
+}
+.file-change-highlighter.is-failed {
+  color: var(--text);
+}
+.file-change-notice {
+  padding: 8px 10px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: var(--fs-small);
+  line-height: 1.45;
+}
+.file-change-notice.is-warning {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+}
+.file-change-notice.is-danger {
+  color: var(--danger);
+}
+.file-change-loading {
+  padding: 16px;
+  color: var(--text-muted);
+  font-size: var(--fs-body);
+}
+.file-change-snapshot {
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.file-change-snapshot > summary {
+  padding: 5px 10px;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: var(--fs-micro);
+  cursor: pointer;
+}
+.file-change-snapshot > pre {
+  margin: 0;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* File panel › changed files: the @pierre/trees host takes its palette from
+   the variables set on it; only the box around it is styled here. */
+.changed-files-tree {
+  display: block;
+  width: 100%;
+  /* Git status colours of the tree's rows, the flat list's own (GIT_STATUS_COLORS). */
+  --trees-git-modified-color-override: #d6a84b;
+  --trees-git-added-color-override: var(--success);
+  --trees-git-deleted-color-override: var(--danger);
+  --trees-git-renamed-color-override: #60a5fa;
+  --trees-git-untracked-color-override: var(--success);
+}
+.changed-files-menu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--choice-row-gap, 4px);
+  padding: var(--menu-inset) !important;
+}
+.changed-files-menu button {
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.changed-files-menu button:hover {
+  background: var(--bg-hover) !important;
 }
 
 /* File viewer: a binary file offers its download instead of decoded bytes (F3, upstream #1401). */
@@ -9724,6 +9920,31 @@ html.native-desktop :is(
 }
 .turn-files-missing {
   flex-shrink: 0;
+  color: var(--text-dim);
+  font-size: var(--fs-small);
+}
+
+/* A card row's status and the capture's flags (a shell change detected in
+   the run's window): chips after the name, the same tokens as the viewer. */
+.turn-files-status,
+.turn-files-flag {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-selected);
+  color: var(--text-muted);
+  font-size: var(--fs-micro);
+  line-height: 16px;
+}
+.turn-files-status.is-added { color: var(--success); }
+.turn-files-status.is-deleted { color: var(--danger); }
+.turn-files-status.is-renamed { color: #60a5fa; }
+.turn-files-flag {
+  border: var(--hairline) solid var(--border);
+  background: transparent;
+}
+.turn-files-note {
+  padding: 4px 12px 8px;
   color: var(--text-dim);
   font-size: var(--fs-small);
 }

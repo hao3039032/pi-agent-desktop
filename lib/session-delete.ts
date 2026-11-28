@@ -11,6 +11,12 @@
  * One call lists the catalogue and reads each folder once, however many
  * sessions it deletes: a project's hundreds of sessions deleted one request
  * each would read every file of the folder once per session.
+ *
+ * A surviving fork keeps reaching a deleted source's change history through
+ * a sidecar link written before the source goes. When the history store
+ * cannot take that link just now (its lock is another process's), the source
+ * is kept and reported in `deferred`: the fork's history stays reachable as
+ * it is, and a later delete completes it.
  */
 
 import { readdirSync, readFileSync, unlinkSync, writeFileSync } from "fs";
@@ -29,6 +35,7 @@ import { sessionPathKey } from "./session-path";
 import { forgetSessionUiState } from "./session-ui-state";
 import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
 import { readSideRelation } from "./side-session";
+import { pruneFileChangesForSessions, retainFileChangesHistoryForFork } from "./file-changes/delete-hook";
 import type { SessionEntry } from "./types";
 
 /** Most ids one POST /api/sessions/delete takes; the sidebar sends a bigger project in parts. */
@@ -41,6 +48,8 @@ export interface SessionDeleteResult {
   missing: string[];
   /** Named ids kept because a session of theirs runs (`keepRunning` only). */
   running: string[];
+  /** Named ids kept because a surviving fork's history link could not be written just now; a retry deletes them. */
+  deferred: string[];
 }
 
 function addChild(childrenByParent: Map<string, string[]>, parentId: string, childId: string): void {
@@ -65,7 +74,7 @@ export async function deleteSessions(
     if (filePath) targets.set(id, filePath);
     else missing.push(id);
   }
-  if (targets.size === 0) return { deleted: [], missing, running: [] };
+  if (targets.size === 0) return { deleted: [], missing, running: [], deferred: [] };
 
   // Read only the bounded headers before deleting.
   const parentPathByKey = new Map<string, string | undefined>();
@@ -128,6 +137,8 @@ export async function deleteSessions(
   const runningIds = options.keepRunning ? new Set(getRunningRpcSessionIds()) : new Set<string>();
   const deletedSessionIds = new Set<string>();
   const running: string[] = [];
+  // Which named session a deleted member belongs to, so a member kept later keeps its whole family.
+  const namedOf = new Map<string, string>();
   for (const id of targets.keys()) {
     if (deletedSessionIds.has(id)) continue;
     const family: string[] = [];
@@ -143,7 +154,10 @@ export async function deleteSessions(
       running.push(id);
       continue;
     }
-    for (const sessionId of family) deletedSessionIds.add(sessionId);
+    for (const sessionId of family) {
+      deletedSessionIds.add(sessionId);
+      namedOf.set(sessionId, id);
+    }
   }
 
   const deletedPaths = new Map<string, string>();
@@ -152,7 +166,7 @@ export async function deleteSessions(
       ?? await resolveSessionPath(deletedId);
     if (sessionPath) deletedPaths.set(deletedId, sessionPath);
   }
-  const deletedPathKeys = new Map([...deletedPaths.values()].map((path) => [sessionPathKey(path), path]));
+  let deletedPathKeys = new Map([...deletedPaths.values()].map((path) => [sessionPathKey(path), path]));
 
   // A session left behind whose parent goes is re-attached to the nearest
   // ancestor that stays (cascade re-parent).
@@ -175,6 +189,60 @@ export async function deleteSessions(
     }
     return undefined;
   };
+
+  // A child that still shows a deleted parent's copied entries keeps reaching
+  // that parent's change history through a sidecar link, written before the
+  // parent's file goes (and with it the header chain). A link the store
+  // cannot take just now keeps the parent — its whole family — and the named
+  // session is reported as deferred: the fork's history stays reachable as
+  // it is, and a retry completes the deletion.
+  const deferred = new Set<string>();
+  const deferredPathKeys = new Set<string>();
+  if (deletedPaths.size > 0) {
+    const scanDirs = new Set([...deletedPaths.values()].map((path) => dirname(path)));
+    for (const dir of scanDirs) {
+      try {
+        const files = readdirSync(dir).filter(
+          (file) => file.endsWith(".jsonl") && !deletedPathKeys.has(sessionPathKey(join(dir, file))),
+        );
+        for (const file of files) {
+          const childPath = join(dir, file);
+          try {
+            const childHeader = readSessionHeader(childPath);
+            const childParent = childHeader?.parentSession;
+            if (!childParent || !deletedPathKeys.has(sessionPathKey(childParent))) continue;
+            if (deferredPathKeys.has(sessionPathKey(childParent))) continue;
+            // The parent's id from its header, or else the id its path was listed under.
+            let deletedParentId = [...deletedPaths].find(([, path]) => sessionPathKey(path) === sessionPathKey(childParent))?.[0];
+            if (!deletedParentId) {
+              try { deletedParentId = readSessionHeader(childParent)?.id; } catch { deletedParentId = undefined; }
+            }
+            if (deletedParentId && typeof childHeader?.id === "string") {
+              const retention = retainFileChangesHistoryForFork(childHeader.id, deletedParentId, childParent);
+              if (!retention.ok) {
+                deferred.add(deletedParentId);
+                deferredPathKeys.add(sessionPathKey(childParent));
+              }
+            }
+          } catch { /* skip malformed */ }
+        }
+      } catch { /* skip if dir unreadable */ }
+    }
+  }
+  if (deferred.size > 0) {
+    const kept = new Set<string>();
+    for (const deferredId of deferred) {
+      const named = namedOf.get(deferredId);
+      if (!named) continue;
+      kept.add(named);
+      for (const [member, memberNamed] of namedOf) if (memberNamed === named) kept.add(member);
+    }
+    for (const sessionId of kept) {
+      deletedSessionIds.delete(sessionId);
+      deletedPaths.delete(sessionId);
+    }
+    deletedPathKeys = new Map([...deletedPaths.values()].map((path) => [sessionPathKey(path), path]));
+  }
   if (deletedPaths.size > 0) {
     const scanDirs = new Set([...deletedPaths.values()].map((path) => dirname(path)));
     for (const dir of scanDirs) {
@@ -199,7 +267,7 @@ export async function deleteSessions(
               }
             }
             const lines = readFileSync(childPath, "utf8").split("\n");
-            const header = JSON.parse(lines[0]) as { type?: string; parentSession?: string };
+            const header = JSON.parse(lines[0]) as { type?: string; id?: string; parentSession?: string };
             if (header.type !== "session") continue;
             // Rewrite header with new parentSession
             header.parentSession = parentSessionPath;
@@ -255,5 +323,9 @@ export async function deleteSessions(
     console.warn(`[pi-web] could not clear the sidebar state of deleted sessions: ${error instanceof Error ? error.message : String(error)}`);
   }
   invalidateSessionListCache();
-  return { deleted: [...deletedSessionIds], missing, running };
+  // The deleted sessions' change history goes with them (records and the
+  // blobs only they referenced); best effort, the files are already gone.
+  await pruneFileChangesForSessions([...deletedSessionIds]);
+  const deferredNamed = [...new Set([...deferred].map((id) => namedOf.get(id)).filter((id): id is string => id !== undefined))];
+  return { deleted: [...deletedSessionIds], missing, running, deferred: deferredNamed };
 }

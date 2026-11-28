@@ -1,10 +1,18 @@
 import { getInitialNavigation, type InitialNavigation } from "./initial-navigation.ts";
+import type { FileChangeIntent, FileViewerDisplayMode, FileViewerState } from "./file-viewer-state.ts";
 
 export type PersistedFileTab = {
   filePath: string;
   label: string;
   sourceSessionId?: string | null;
-  initialDisplayMode?: "source" | "preview" | "diff";
+  initialDisplayMode?: FileViewerDisplayMode;
+  /**
+   * The reader's current view of the file (mode, wrap, scroll): restored on a
+   * cold start as it was left. Only display state — no file content.
+   */
+  viewerState?: FileViewerState;
+  /** Only references (session, turn anchor): the snapshots are re-read, never stored here. */
+  changeIntent?: FileChangeIntent;
 };
 
 export type PersistedWorkspace = {

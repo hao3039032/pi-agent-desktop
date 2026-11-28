@@ -51,7 +51,10 @@ export function useDesktopWorkspaceTabs({
         label: tab.label,
         filePath: tab.filePath,
         sourceSessionId: tab.sourceSessionId,
-        initialDisplayMode: tab.initialDisplayMode,
+        // What the reader last saw wins over the mode the tab was opened on.
+        initialDisplayMode: tab.viewerState?.displayMode ?? tab.initialDisplayMode,
+        changeIntent: tab.changeIntent,
+        viewerState: tab.viewerState,
       }));
       setFileTabs(tabs);
       const activeId = persistedWorkspace.activeFileTabId;
@@ -87,6 +90,8 @@ export function useDesktopWorkspaceTabs({
         label: tab.label,
         sourceSessionId: tab.sourceSessionId,
         initialDisplayMode: tab.initialDisplayMode,
+        changeIntent: tab.changeIntent,
+        viewerState: tab.viewerState,
       })),
       activeFileTabId,
       rightPanelOpen,

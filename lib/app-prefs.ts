@@ -38,6 +38,8 @@ export const APP_PREF_KEYS = {
   pinnedProjects: "pi-web:pinned-projects",
   /** "tree" shows the Git changes as folders (F2); anything else is the flat list. */
   changesViewMode: "pi-web:sidebar-changes-view-mode",
+  /** The changed-files navigation's scope: the working tree against HEAD, or a turn of the conversation. */
+  changesScope: "pi-web:sidebar-changes-scope",
   /** Chat session ids hidden from the Chats section until "Show archived". */
   archivedChats: "pi-web:archived-chats",
   /** Project session ids hidden from their project until "Show archived" (#200). */
@@ -52,6 +54,8 @@ export const APP_PREF_KEYS = {
   /** cwd -> project root, as last reported by the server (see lib/cwd-project-roots.ts). */
   cwdProjectRoots: "pi-web:cwd-project-roots",
   diffViewMode: "pi-diff-view-mode",
+  /** Side-panel file-change layout: unified (default) or split. */
+  fileChangeDiffStyle: "pi-file-change-diff-style",
   /** "true" while sends during a running agent queue in the composer outbox
    *  ("send after completion") instead of steering the current run. Absent or
    *  "false" is the steer default; existing users are never migrated. */
