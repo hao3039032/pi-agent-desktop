@@ -6,6 +6,7 @@ import { fileExists, isRecord, readJsonObject, writeJsonObject } from "./json-fi
 import { entrySource, findManagedEntry, reconcilePackages, type ManagedState, type PackageEntry } from "./packages";
 import { readModelsConfig, writeModelsConfig } from "../models-config-store";
 import { defaultToolEntries, getGlobalSettingsPath, updateGlobalSettings } from "../global-settings-file";
+import { describeSubagentSeed, seedSubagentTools } from "./subagent-tools";
 import { runMcpAdapterMigration } from "./mcp-migration";
 import { applyLazyToolActivation } from "./lazy-tool-activation";
 import { runReleaseMigrations } from "./release-migrations";
@@ -304,6 +305,41 @@ export async function seedAgentDir(resourcesDir: string, agentDir = getAgentDir(
       if (applied) console.log("[distro] Code mode enabled by default (+codemode)");
     } catch (error) {
       console.warn("[distro] could not seed the default Code mode switch:", error);
+    }
+  }
+
+  // One-time subagent tool allowlists: the bundled pi-subagents roles get the
+  // distribution's lists (codemode included) so a bundled role can actually run
+  // a codemode script. `tools` there is a replacement allowlist, which is why
+  // the distro seeds the whole array and `+codemode` in defaultTools cannot do
+  // it. A role the user already configured — including an empty list — and a
+  // disabled role are left alone; the flag is only set after the write, so a
+  // failed or unparsable settings.json is retried next start.
+  if (!migrations.subagentTools && DISTRO.subagentTools) {
+    try {
+      const report = await updateGlobalSettings(getGlobalSettingsPath(agentDir), (settings) => {
+        const seeded = seedSubagentTools(settings.subagents, DISTRO.subagentTools!);
+        settings.subagents = seeded.subagents;
+        return seeded.report;
+      });
+      const described = describeSubagentSeed(report);
+      if (described) console.log(`[distro] subagent tools: ${described}`);
+      if (report.invalid.length === 0) {
+        migrations.subagentTools = true;
+      } else {
+        // A `subagents`/`agentOverrides` value of another shape is left exactly
+        // as it is (above), and the run is NOT recorded as done: repairing the
+        // file is enough for the next start to finish the job, because the valid
+        // roles it already wrote are idempotent.
+        console.warn(
+          `[distro] subagent tools not applied to ${report.invalid.join(", ")}: `
+            + "the saved override is not an object; fix it in settings.json to retry",
+        );
+      }
+    } catch (error) {
+      // Retried next start: a settings.json that does not parse, or a lock that
+      // could not be taken, must not be recorded as "already seeded".
+      console.warn("[distro] could not seed subagent tool allowlists:", error);
     }
   }
 

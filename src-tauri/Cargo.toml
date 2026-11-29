@@ -31,6 +31,11 @@ tauri-plugin-window-state = "^2"
 # Already in the tree via tauri; declared because `Update::download_url` is a
 # `url::Url` that the guarded installer rewrites per download source.
 url = "2"
+# The update credential channel (src/update_proxy.rs) speaks to the bundled
+# server over loopback, and a failed relay check re-reads one HTTP status. Same
+# version and features the updater plugin already pulls in, so this adds no
+# second HTTP stack; `json` is what parses the credential body.
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
 
 [target.'cfg(windows)'.dependencies]
 # A second launch (slow start, repeated icon clicks) must hand over to the
@@ -65,6 +70,11 @@ windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_UI_Wind
 # The guarded installer's retry state machine is async; its tests drive it with
 # a scripted closure instead of a network.
 tokio = { version = "1", features = ["macros", "rt"] }
+# `tauri::test` (mock runtime) so the installer's manifest/download path can be
+# driven end to end against a loopback HTTP server: the real plugin check, the
+# real request the shell builds, and the real signature refusal. Test-only
+# feature; release builds do not enable it.
+tauri = { version = "2.10.2", features = ["test"] }
 
 [features]
 default = ["custom-protocol"]

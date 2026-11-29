@@ -4,6 +4,7 @@ import { useEffect, useState, type CSSProperties } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { ConfigButton, ConfigField } from "@/components/SettingsUi";
 import { distroStrings } from "./strings";
+import { notifyServiceConfigSaved } from "@/lib/distro/service-config-events";
 
 export interface DistroServiceStatus {
   providerId: string;
@@ -78,6 +79,8 @@ export function DistroServiceForm({
       setApiKey("");
       setMessage({ error: false, text: s.saved });
       onSaved(data);
+      // The LW update route reads this key; the settings card re-checks it.
+      notifyServiceConfigSaved();
     } catch (error) {
       setMessage({ error: true, text: error instanceof Error ? error.message : String(error) });
     } finally {

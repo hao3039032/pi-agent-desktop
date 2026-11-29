@@ -34,6 +34,8 @@ function Gallery(){
     {id:'mirror:gh-proxy.com',kind:'mirror',host:'gh-proxy.com'},
     {id:'mirror:ghproxy.cn',kind:'mirror',host:'ghproxy.cn'},
    ];
+   // The shell's own check: display state only, never a URL or a key.
+   if(cmd==='check_available_update')return {status:'upToDate',currentVersion:'0.8.707'};
    throw new Error('fixture shell cannot install');
   }};
   setPanel('update-route');

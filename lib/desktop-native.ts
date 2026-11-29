@@ -40,6 +40,32 @@ export async function lanAddressesNative(): Promise<LanAddressStatus> {
   return response.json();
 }
 
+/** Whether the LW update route can authenticate, as a reason and no key. */
+export interface UpdateAvailabilityStatus {
+  available: boolean;
+  reason?: "not-configured" | "base-url" | "api-key" | "unreadable";
+}
+
+/**
+ * Read the LW update route's availability (route is local + desktop token; the
+ * answer carries no key, so it does not need the per-launch internal token).
+ */
+export async function updateAvailabilityNative(): Promise<UpdateAvailabilityStatus> {
+  const response = await fetch("/api/desktop/update-availability", {
+    headers: await desktopApiHeaders(),
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error("Could not read the update route status");
+  const body = await response.json() as { available?: unknown; reason?: unknown };
+  const reasons = new Set(["not-configured", "base-url", "api-key", "unreadable"]);
+  return {
+    available: body?.available === true,
+    ...(typeof body?.reason === "string" && reasons.has(body.reason)
+      ? { reason: body.reason as UpdateAvailabilityStatus["reason"] }
+      : {}),
+  };
+}
+
 export async function authenticateDesktopNative(): Promise<void> {
   const response = await fetch("/api/desktop/auth", { method: "POST", headers: await desktopApiHeaders() });
   if (!response.ok) throw new Error("Desktop authentication failed");

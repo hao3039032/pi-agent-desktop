@@ -17,6 +17,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { verifyStagedSubagentTools } from "./distro-subagent-tools.mjs";
 
 const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
 const distro = JSON.parse(readFileSync(join(rootDir, "distro", "distro.json"), "utf8"));
@@ -162,6 +163,31 @@ function main() {
     }
 
     writeNpmShims(join(seedDir, "bin"));
+
+    // The distro's subagent tool overrides must cover what the *staged* package
+    // ships for each native role: a child's `tools` list replaces the package's
+    // own, so a role that misses a newly added tool silently loses it. Read the
+    // copy in pi-seed (what the installer contains), never this machine's
+    // installed package.
+    if (distro.subagentTools) {
+      const subagentsSource = groups.packages.find((source) => source === "npm:pi-subagents");
+      if (!subagentsSource) {
+        throw new Error("distro.json subagentTools is set but pi-subagents is not a bundled package");
+      }
+      const { agentsDir, report, problems } = verifyStagedSubagentTools({
+        seedDir,
+        relativePath: seedRelativePath(subagentsSource),
+        approved: distro.subagentTools,
+      });
+      if (problems.length > 0) {
+        throw new Error(
+          `distro.json subagentTools does not match the bundled pi-subagents roles (${agentsDir}):\n${problems.join("\n")}`,
+        );
+      }
+      console.log(`pi-seed: subagent tools cover ${report.covered.join(", ")}`);
+    } else {
+      console.warn("pi-seed: distro.json has no subagentTools; bundled roles run with the package's own tool lists");
+    }
 
     const packages = installedPackages.filter((pkg) => groups.packages.includes(pkg.source));
     const runtimePackages = installedPackages.filter((pkg) => groups.runtimePackages.includes(pkg.source));

@@ -19,6 +19,7 @@ import {
   readRemoteAccessConfig,
 } from "@/lib/remote-access";
 import { readRelayMark } from "@/lib/relay/mark";
+import { isDesktopUpdateRequestAuthorized } from "@/lib/desktop-update-auth";
 import {
   isValidWebSessionToken,
   isValidBasicAuthorization,
@@ -94,6 +95,19 @@ export function proxy(request: NextRequest) {
   const desktopEndpoint = request.nextUrl.pathname === "/api/desktop/auth"
     || request.nextUrl.pathname === "/api/desktop/browser-password";
   if (desktopEndpoint && isDesktopBootstrapRequest(request)) return NextResponse.next();
+
+  // The shell process reads the saved LW key from its own server during an
+  // update check; that request carries no browser session and must not need the
+  // browser password. Only this exact GET is opened, and it needs both the
+  // desktop token (as `/api/desktop/auth` does) and this launch's internal
+  // token. The internal token is checked here and nowhere else: it exists only
+  // for this one route, which is why knowing the desktop token — the WebView
+  // can read that one — still does not open the saved key. The route repeats
+  // every check, so this is a shortcut past the password stage, not the gate.
+  if (request.method === "GET"
+    && request.nextUrl.pathname === "/api/desktop/update-credentials"
+    && isDesktopBootstrapRequest(request)
+    && isDesktopUpdateRequestAuthorized(request)) return NextResponse.next();
   if (isDesktopWebSession(request)) {
     return request.nextUrl.pathname === "/login"
       ? NextResponse.redirect(new URL("/", request.url)) : NextResponse.next();

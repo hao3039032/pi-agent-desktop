@@ -79,11 +79,16 @@ description = "Allows the UI to clear the webview's disk caches and learn how ma
 commands.allow = ["clear_app_cache"]
 
 [[permission]]
+identifier = "allow-check-available-update"
+description = "Allows the UI to check for an update over one of the routes this build compiled in (automatic, GitHub direct, a configured mirror or the LW relay). Returns display state only: a version and where it was read from, never a download URL, credential or installable object."
+commands.allow = ["check_available_update"]
+
+[[permission]]
 identifier = "allow-install-available-update"
-description = "Allows the UI to install the signed update the shell finds: it checks, downloads (direct, then the mirrors compiled in from distro.json), verifies the minisign signature and installs. No download URL, mirror, signature or target is accepted from the page."
+description = "Allows the UI to install the signed update the shell finds: it checks, downloads (direct, then the mirrors compiled in from distro.json, or the LW relay), verifies the minisign signature and installs. No download URL, mirror, signature or target is accepted from the page."
 commands.allow = ["install_available_update"]
 
 [[permission]]
 identifier = "allow-list-update-sources"
-description = "Allows the UI to read the download routes this build compiled in (automatic, GitHub direct, and the mirrors from distro.json). Read-only: the shell re-validates any route id the page later sends."
+description = "Allows the UI to read the download routes this build compiled in (automatic, GitHub direct, the mirrors from distro.json and the LW relay). Read-only: the shell re-validates any route id the page later sends."
 commands.allow = ["list_update_sources"]

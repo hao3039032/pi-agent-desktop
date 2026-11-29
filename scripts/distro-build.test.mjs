@@ -12,6 +12,8 @@ import {
   updateMirrorEndpoints,
   updateMirrorEnv,
   updateMirrorList,
+  updateProxyBase,
+  updateProxyConfig,
 } from "./distro-build-config.mjs";
 import { compareVersions } from "./release-components.mjs";
 import { seedInstallArgs, seedInstallEnv, seedPackageGroups, seedRelativePath } from "./distro-seed.mjs";
@@ -179,6 +181,58 @@ test("updater mirror endpoints are the prefixed latest.json URLs", () => {
   // A non-host entry fails the build loudly instead of shipping a broken endpoint.
   assert.throws(() => updateMirrorEndpoints(["https://evil.example/path"], "r"), /not a host/);
   assert.throws(() => updateMirrorEndpoints([42], "r"), /strings/);
+});
+
+// The LW update relay is one configuration source: the shell compiles the base
+// in, the credential channel reads the same two fields. A shape that could be
+// read as a second URL fails the release build.
+test("distro.json updateProxy is validated and compiled into the shell", async () => {
+  assert.deepEqual(updateProxyConfig(undefined), null);
+  assert.deepEqual(
+    updateProxyConfig({ serviceOrigin: "https://ai-new-api.91prize.com", pathPrefix: "/pi-agent-desktop" }),
+    { serviceOrigin: "https://ai-new-api.91prize.com", pathPrefix: "/pi-agent-desktop" },
+  );
+  assert.equal(
+    updateProxyBase({ serviceOrigin: "https://ai-new-api.91prize.com/", pathPrefix: "/pi-agent-desktop" }),
+    "https://ai-new-api.91prize.com/pi-agent-desktop",
+  );
+  assert.equal(updateProxyBase(undefined), "");
+
+  for (const [label, value, reason] of [
+    ["http origin", { serviceOrigin: "http://gw.example", pathPrefix: "/p" }, /must be https/],
+    ["credentials", { serviceOrigin: "https://user:pw@gw.example", pathPrefix: "/p" }, /credentials/],
+    ["port", { serviceOrigin: "https://gw.example:8443", pathPrefix: "/p" }, /port/],
+    ["query", { serviceOrigin: "https://gw.example/?x=1", pathPrefix: "/p" }, /query or fragment/],
+    ["fragment", { serviceOrigin: "https://gw.example/#x", pathPrefix: "/p" }, /query or fragment/],
+    ["path on origin", { serviceOrigin: "https://gw.example/relay", pathPrefix: "/p" }, /must not carry a path/],
+    ["explicit default port", { serviceOrigin: "https://gw.example:443", pathPrefix: "/p" }, /must not name a port/],
+    ["dot segment", { serviceOrigin: "https://gw.example/a/../", pathPrefix: "/p" }, /`\.` or `\.\.` segment/],
+    ["trailing dot segment", { serviceOrigin: "https://gw.example/x/..", pathPrefix: "/p" }, /`\.` or `\.\.` segment/],
+    ["encoded dot segment", { serviceOrigin: "https://gw.example/%2e/", pathPrefix: "/p" }, /`\.` or `\.\.` segment/],
+    ["single-label host", { serviceOrigin: "https://localhost", pathPrefix: "/p" }, /not a host/],
+    ["missing slash", { serviceOrigin: "https://gw.example", pathPrefix: "p" }, /one path segment/],
+    ["trailing slash", { serviceOrigin: "https://gw.example", pathPrefix: "/p/" }, /one path segment/],
+    ["nested path", { serviceOrigin: "https://gw.example", pathPrefix: "/a/b" }, /one path segment/],
+    ["empty prefix", { serviceOrigin: "https://gw.example", pathPrefix: "" }, /one path segment/],
+    ["missing origin", { pathPrefix: "/p" }, /must be a string/],
+    ["unknown key", { serviceOrigin: "https://gw.example", pathPrefix: "/p", target: "https://x" }, /unknown key/],
+    ["array", [], /must be an object/],
+  ]) {
+    assert.throws(() => updateProxyConfig(value), reason, label);
+  }
+
+  const shipped = updateProxyConfig(
+    JSON.parse(await readFile(new URL("../distro/distro.json", import.meta.url), "utf8")).updateProxy,
+  );
+  assert.ok(shipped, "this distribution ships the LW relay");
+  assert.equal(shipped.serviceOrigin, "https://ai-new-api.91prize.com");
+  assert.equal(shipped.pathPrefix, "/pi-agent-desktop");
+
+  const buildConfig = await readFile(new URL("./distro-build-config.mjs", import.meta.url), "utf8");
+  const shell = await readFile(new URL("../src-tauri/src/update_proxy.rs", import.meta.url), "utf8");
+  assert.match(buildConfig, /appendFileSync\(process\.env\.GITHUB_ENV, `PI_AGENT_DESKTOP_UPDATE_PROXY=/);
+  assert.match(buildConfig, /updateProxyBase\(distro\.updateProxy\)/);
+  assert.match(shell, /option_env!\("PI_AGENT_DESKTOP_UPDATE_PROXY"\)/);
 });
 
 test("the same distro.json list reaches both the manifest and the shell", async () => {

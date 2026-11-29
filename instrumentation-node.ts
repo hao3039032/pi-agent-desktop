@@ -1,4 +1,5 @@
 import { configureHttpDispatcher, readHttpIdleTimeoutMs } from "@/lib/http-dispatcher";
+import { captureDesktopUpdateToken } from "@/lib/desktop-update-auth";
 import { initializeNetworkProxy } from "@/lib/network-proxy";
 import { closeAllAgentEventStreams } from "@/lib/agent-event-stream";
 import { initDistro } from "@/lib/distro";
@@ -7,6 +8,11 @@ import { restartRelayFromConfig } from "@/lib/relay/runtime";
 import { applyCodemodeWorkerDefault } from "@/lib/codemode-workers";
 
 export async function registerNodeInstrumentation(): Promise<void> {
+  // First, before anything can spawn a child: the shell's update credential
+  // token must not be inherited by agent, MCP or terminal processes (see
+  // lib/desktop-update-auth.ts). A no-op outside the packaged desktop app.
+  captureDesktopUpdateToken();
+
   // Before any session can run a codemode script (lib/codemode-workers.ts).
   applyCodemodeWorkerDefault();
 

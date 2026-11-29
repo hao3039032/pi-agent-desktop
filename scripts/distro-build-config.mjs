@@ -149,6 +149,84 @@ export function updateMirrorEnv(mirrors) {
   return updateMirrorList(mirrors).join(",");
 }
 
+/**
+ * The LW update relay from `distro.json`, validated.
+ *
+ * `updateProxy` names one gateway origin plus one path segment that the
+ * gateway maps onto `https://github.com/<repository>/releases`. It is the only
+ * configuration source: this script compiles `origin + prefix` into the shell
+ * (`PI_AGENT_DESKTOP_UPDATE_PROXY`, read by `src-tauri/src/update_proxy.rs`),
+ * and the server-side credential channel reads the same two fields from here to
+ * decide which saved service address matches.
+ *
+ * `null` when the distribution ships no relay (the `lw` route then does not
+ * exist at all). Shapes that could carry a second URL — a port, credentials, a
+ * query, a fragment, a path on the origin, a multi-segment prefix — fail the
+ * release build instead of shipping something a runtime would reject.
+ */
+export function updateProxyConfig(updateProxy) {
+  if (updateProxy === undefined) return null;
+  if (typeof updateProxy !== "object" || updateProxy === null || Array.isArray(updateProxy)) {
+    throw new Error(`distro.json updateProxy must be an object, got ${JSON.stringify(updateProxy)}`);
+  }
+  for (const key of Object.keys(updateProxy)) {
+    if (key !== "serviceOrigin" && key !== "pathPrefix" && key !== "$comment") {
+      throw new Error(`distro.json updateProxy has an unknown key: ${key}`);
+    }
+  }
+  const origin = updateProxy.serviceOrigin;
+  if (typeof origin !== "string") {
+    throw new Error(`distro.json updateProxy.serviceOrigin must be a string, got ${JSON.stringify(origin)}`);
+  }
+  let url;
+  try {
+    url = new URL(origin);
+  } catch {
+    throw new Error(`distro.json updateProxy.serviceOrigin is not a URL: ${JSON.stringify(origin)}`);
+  }
+  if (url.protocol !== "https:") {
+    throw new Error(`distro.json updateProxy.serviceOrigin must be https: ${JSON.stringify(origin)}`);
+  }
+  if (url.username || url.password) {
+    throw new Error("distro.json updateProxy.serviceOrigin must not carry credentials");
+  }
+  if (url.port) {
+    throw new Error("distro.json updateProxy.serviceOrigin must not name a port");
+  }
+  if (url.search || url.hash) {
+    throw new Error("distro.json updateProxy.serviceOrigin must not carry a query or fragment");
+  }
+  if (url.pathname !== "/" && url.pathname !== "") {
+    throw new Error(`distro.json updateProxy.serviceOrigin must not carry a path: ${url.pathname}`);
+  }
+  // Two spellings the URL parser normalizes away are still refused, because the
+  // runtimes compare the raw text at other points: an explicit port (even the
+  // default 443) and a `.`/`..` segment. `lib/distro/update-proxy.ts` and
+  // `src-tauri/src/update_proxy.rs` refuse the same shapes.
+  if ((/^[a-z]+:\/\/([^/?#]*)/i.exec(origin.trim())?.[1] ?? "").includes(":")) {
+    throw new Error("distro.json updateProxy.serviceOrigin must not name a port");
+  }
+  if (/(^|\/)\.{1,2}(\/|$)/.test(origin.slice(origin.indexOf("://") + 3)) || /%2e/i.test(origin)) {
+    throw new Error("distro.json updateProxy.serviceOrigin must not carry a `.` or `..` segment");
+  }
+  if (!isMirrorHost(url.host)) {
+    throw new Error(`distro.json updateProxy.serviceOrigin is not a host: ${JSON.stringify(url.host)}`);
+  }
+  const prefix = updateProxy.pathPrefix;
+  if (typeof prefix !== "string" || !/^\/[A-Za-z0-9][A-Za-z0-9-]*$/.test(prefix)) {
+    throw new Error(
+      `distro.json updateProxy.pathPrefix must be one path segment like "/pi-agent-desktop", got ${JSON.stringify(prefix)}`,
+    );
+  }
+  return { serviceOrigin: url.origin, pathPrefix: prefix };
+}
+
+/** `https://host/prefix` — the base the shell compiles in; "" when not shipped. */
+export function updateProxyBase(updateProxy) {
+  const config = updateProxyConfig(updateProxy);
+  return config ? config.serviceOrigin + config.pathPrefix : "";
+}
+
 function main() {
   const platform = process.argv[2];
   if (!["macos", "windows", "linux"].includes(platform)) {
@@ -221,6 +299,15 @@ function main() {
     appendFileSync(process.env.GITHUB_ENV, `PI_AGENT_DESKTOP_UPDATE_MIRRORS=${mirrors}\n`);
   }
   if (mirrors) console.error(`installer mirrors: ${mirrors}`);
+
+  // Same channel for the LW update relay: validated here so a malformed
+  // serviceOrigin cannot reach the shell, compiled in so the shell never reads
+  // a URL from the webview or from a runtime file.
+  const proxyBase = updateProxyBase(distro.updateProxy);
+  if (process.env.GITHUB_ENV) {
+    appendFileSync(process.env.GITHUB_ENV, `PI_AGENT_DESKTOP_UPDATE_PROXY=${proxyBase}\n`);
+  }
+  if (proxyBase) console.error(`update relay: ${proxyBase}`);
   console.log(version);
 }
 

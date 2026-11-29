@@ -188,7 +188,7 @@ try{
   await page.getByText('已保存的下载线路不在当前版本内，已改用自动。').waitFor();
   assert.match(await route.textContent(),/自动/);
   assert.equal(await page.evaluate(()=>window.__invoked.includes('list_update_sources')),true);
-  await page.getByText('安装更新时，更新清单和安装包均使用此线路；手动指定后不会自动切换。上方版本信息仍按自动线路检查。').waitFor();
+  await page.getByText('应用的更新检查与安装包下载都使用此线路；手动指定后不会自动切换。上方的版本号即该线路报告的版本。').waitFor();
   await route.click();const routeList=page.getByRole('listbox');await routeList.waitFor();
   assert.equal(await routeList.getByRole('option').count(),4);
   await assertRowGaps(routeList.locator('.app-select-option'),'update route');

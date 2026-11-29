@@ -1,12 +1,16 @@
 {
   "$comment": "Distribution overlay for this fork. See docs/distro.md. Bump `revision` to publish a rebuild without an upstream change; it counts per upstream version and resets to 1 when a sync changes the version (scripts/distro-reset-revision.mjs).",
   "id": "lw",
-  "revision": 7,
+  "revision": 8,
   "updateMirrors": [
     "gh.hao3039032.work",
     "gh-proxy.com",
     "ghproxy.cn"
   ],
+  "updateProxy": {
+    "serviceOrigin": "https://ai-new-api.91prize.com",
+    "pathPrefix": "/pi-agent-desktop"
+  },
   "app": {
     "productName": "Pi Agent LW",
     "identifier": "com.hao3039032.pi-agent-lw",
@@ -298,6 +302,15 @@
     "defaultTools": [
       "+codemode"
     ]
+  },
+  "subagentTools": {
+    "worker": ["read", "grep", "find", "ls", "bash", "edit", "write", "codemode", "contact_supervisor"],
+    "delegate": ["read", "grep", "find", "ls", "bash", "edit", "write", "codemode", "contact_supervisor"],
+    "scout": ["read", "grep", "find", "ls", "bash", "write", "codemode", "contact_supervisor"],
+    "reviewer": ["read", "grep", "find", "ls", "watchdog_diff", "codemode", "contact_supervisor"],
+    "oracle": ["read", "grep", "find", "ls", "bash", "codemode"],
+    "researcher": ["read", "write", "web_search", "fetch_content", "get_search_content", "source_check", "codemode"],
+    "evidence-auditor": ["read", "web_search", "fetch_content", "get_search_content", "source_check", "codemode"]
   },
   "webSearch": {
     "baseUrlKey": "geminiBaseUrl",

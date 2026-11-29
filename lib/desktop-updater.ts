@@ -1,13 +1,17 @@
 /**
  * Desktop auto-update driver.
  *
- * The webview never supplies a download URL, mirror list, signature or target.
- * It may name one of the download routes the shell compiled in (`auto`,
- * `direct`, or a mirror from `distro/distro.json`): the shell re-validates the
- * id against its own whitelist, rejects anything else, and then checks,
- * downloads over that route, verifies the minisign signature and installs.
- * That keeps the trust boundary in Rust and keeps this file to progress
- * reporting, route listing and error translation.
+ * The webview never supplies a download URL, mirror list, signature, key or
+ * target. It may name one of the download routes the shell compiled in
+ * (`auto`, `direct`, a mirror from `distro/distro.json`, or `lw` for the
+ * distribution's relay): the shell re-validates the id against its own list,
+ * rejects anything else, and then checks, downloads over that route, verifies
+ * the minisign signature and installs. The LW key is read by the shell from the
+ * server's credential channel and never crosses this file.
+ *
+ * The check is a native command too, so the settings card reports what this
+ * build can actually do: GitHub being unreachable does not stop the LW route
+ * from checking or installing.
  */
 
 export type DesktopUpgradePhase = "checking" | "downloading" | "installing";
@@ -29,28 +33,38 @@ export interface DesktopUpgradeResult {
 
 /** One download route the shell compiled in, for the Settings picker. */
 export interface DesktopUpdateSource {
-  /** `auto`, `direct` or `mirror:<host>` — opaque to the page beyond echoing it back. */
+  /** `auto`, `direct`, `mirror:<host>` or `lw` — opaque to the page beyond echoing it back. */
   id: string;
-  kind: "auto" | "direct" | "mirror";
+  kind: "auto" | "direct" | "mirror" | "lw";
   /** The mirror origin, present for `mirror` entries. */
   host?: string;
+  /** Whether this build can run the route right now (never a key's validity). */
+  available?: boolean;
 }
 
 export const DEFAULT_UPDATE_SOURCE_ID = "auto";
+/** The distribution's own relay route; it needs the saved LW service + key. */
+export const LW_UPDATE_SOURCE_ID = "lw";
 
 /**
  * `transport` is a network verdict and may succeed later — every configured
  * source failed. `manifest` means the update metadata itself could not be read
  * (an HTML error page, a truncated answer). `source` means the route id the
- * page named is not one this build compiled in. The rest are verdicts about
- * the update itself: `signature` a verification failure (never retried, never
- * installed), `unavailable` a build or platform that cannot update, `install`
- * a local installation failure, `busy` a second concurrent attempt.
+ * page named is not one this build compiled in. `credentials` means the local
+ * LW configuration cannot be used for updates (not configured, another service
+ * address, a key that is not a literal) and `auth` means the relay refused that
+ * key — neither is a network problem and neither is retried on another route.
+ * The rest are verdicts about the update itself: `signature` a verification
+ * failure (never retried, never installed), `unavailable` a build or platform
+ * that cannot update, `install` a local installation failure, `busy` a second
+ * concurrent attempt.
  */
 export type DesktopUpgradeFailureKind =
   | "transport"
   | "manifest"
   | "source"
+  | "credentials"
+  | "auth"
   | "signature"
   | "unavailable"
   | "install"
@@ -104,6 +118,8 @@ const FAILURE_KINDS = new Set<DesktopUpgradeFailureKind>([
   "transport",
   "manifest",
   "source",
+  "credentials",
+  "auth",
   "signature",
   "unavailable",
   "install",
@@ -139,13 +155,13 @@ export function toDesktopUpgradeError(error: unknown): DesktopUpgradeError {
 /** Keep only well-formed route entries; the shell re-validates every id. */
 export function toDesktopUpdateSources(raw: unknown): DesktopUpdateSource[] {
   if (!Array.isArray(raw)) return [];
-  const kinds = new Set(["auto", "direct", "mirror"] as const);
+  const kinds = new Set(["auto", "direct", "mirror", "lw"] as const);
   const sources: DesktopUpdateSource[] = [];
   for (const entry of raw) {
     if (!entry || typeof entry !== "object") continue;
-    const candidate = entry as { id?: unknown; kind?: unknown; host?: unknown };
+    const candidate = entry as { id?: unknown; kind?: unknown; host?: unknown; available?: unknown };
     if (typeof candidate.id !== "string" || !candidate.id) continue;
-    if (typeof candidate.kind !== "string" || !kinds.has(candidate.kind as "auto" | "direct" | "mirror")) continue;
+    if (typeof candidate.kind !== "string" || !kinds.has(candidate.kind as DesktopUpdateSource["kind"])) continue;
     // A mirror without its host cannot be labelled or matched later, so it is
     // not a choice at all rather than a broken one.
     if (candidate.kind === "mirror" && typeof candidate.host !== "string") continue;
@@ -153,6 +169,7 @@ export function toDesktopUpdateSources(raw: unknown): DesktopUpdateSource[] {
       id: candidate.id,
       kind: candidate.kind as DesktopUpdateSource["kind"],
       ...(candidate.kind === "mirror" && typeof candidate.host === "string" ? { host: candidate.host } : {}),
+      ...(typeof candidate.available === "boolean" ? { available: candidate.available } : {}),
     });
   }
   return sources;
@@ -177,6 +194,61 @@ export async function listDesktopUpdateSources(): Promise<DesktopUpdateSource[]>
   if (!isTauriDesktop()) return [];
   const { invoke } = await import("@tauri-apps/api/core");
   return toDesktopUpdateSources(await invoke<unknown>("list_update_sources"));
+}
+
+/** What the shell found, in display terms only. */
+export interface DesktopUpdateCheck {
+  /** `available` when the announced release is newer than this build. */
+  status: "available" | "upToDate";
+  currentVersion: string;
+  latestVersion?: string;
+  /** `github.com` for the canonical manifest, otherwise the relay/mirror host. */
+  sourceHost?: string;
+}
+
+/**
+ * Keep only a well-formed check answer. Anything else is a shell failure, not a
+ * silent "up to date": a malformed answer must not leave the update button
+ * hidden with no explanation.
+ */
+export function toDesktopUpdateCheck(raw: unknown): DesktopUpdateCheck {
+  if (!raw || typeof raw !== "object") {
+    throw new DesktopUpgradeError("other", "The update check returned no answer.");
+  }
+  const candidate = raw as { status?: unknown; currentVersion?: unknown; latestVersion?: unknown; sourceHost?: unknown };
+  if (candidate.status !== "available" && candidate.status !== "upToDate") {
+    throw new DesktopUpgradeError("other", "The update check returned an unknown status.");
+  }
+  if (typeof candidate.currentVersion !== "string" || !candidate.currentVersion) {
+    throw new DesktopUpgradeError("other", "The update check returned no current version.");
+  }
+  return {
+    status: candidate.status,
+    currentVersion: candidate.currentVersion,
+    ...(typeof candidate.latestVersion === "string" ? { latestVersion: candidate.latestVersion } : {}),
+    ...(typeof candidate.sourceHost === "string" ? { sourceHost: candidate.sourceHost } : {}),
+  };
+}
+
+/**
+ * Ask the shell whether an update exists over one route. Reads only: no asset
+ * is downloaded, and the answer carries no URL, credential or installer.
+ */
+export async function checkDesktopUpdate(sourceId?: string): Promise<DesktopUpdateCheck> {
+  if (!isTauriDesktop()) {
+    throw new DesktopUpgradeError(
+      "unavailable",
+      "Update checks against a download route are only available in the packaged desktop app.",
+    );
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  try {
+    return toDesktopUpdateCheck(await invoke<unknown>("check_available_update", {
+      source: sourceId ?? DEFAULT_UPDATE_SOURCE_ID,
+    }));
+  } catch (error) {
+    throw toDesktopUpgradeError(error);
+  }
 }
 
 export async function installLatestDesktopRelease(

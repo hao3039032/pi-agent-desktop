@@ -31,6 +31,16 @@ export interface DistroConfig {
     defaultModel: string;
     models: DistroModel[];
   };
+  /** The LW update relay: a gateway path that proxies this repository's
+   * release endpoints. One configuration source for the shell (compiled in by
+   * `scripts/distro-build-config.mjs`), the server (the credential channel
+   * decides which saved service address it accepts) and the deploy tooling. */
+  updateProxy?: {
+    /** Origin of the gateway that serves the relay (`https://host`). */
+    serviceOrigin: string;
+    /** Single path segment the gateway maps onto `releases/`. */
+    pathPrefix: string;
+  };
   /** Pi resource packages registered in the user's settings. */
   packages: string[];
   /** Bundled dependencies only: installed, but never registered as Pi packages. */
@@ -42,6 +52,12 @@ export interface DistroConfig {
      * (classifier/image models need it, see lib/codemode-settings.ts). */
     defaultTools?: string[];
   };
+  /** Bundled pi-subagents roles → the full `tools` allowlist this distribution
+   * seeds into `settings.agentOverrides.<role>.tools` once. A role's `tools` list
+   * replaces the package's own (it is never additive), so it must name every
+   * tool the role should have; `scripts/distro-subagent-tools.mjs` fails the
+   * package build when a staged role would lose one. */
+  subagentTools?: Record<string, string[]>;
   webSearch: {
     baseUrlKey: string;
     apiKeyKey: string;

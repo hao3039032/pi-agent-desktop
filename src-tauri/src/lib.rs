@@ -21,6 +21,7 @@ mod logging;
 mod native_prefs;
 mod shell;
 mod update_install;
+mod update_proxy;
 
 use logging::{desktop_log, install_panic_hook, mark_process_start, since_process_start_ms};
 use native_prefs::{
@@ -44,6 +45,9 @@ use shell::{build_linux_tray, show_main_window};
 
 const DESKTOP_API_TOKEN_ENV: &str = "PI_DESKTOP_API_TOKEN";
 const DESKTOP_INSTANCE_ID_ENV: &str = "PI_DESKTOP_INSTANCE_ID";
+/// Handed to the bundled server only. It is the second factor the server-side
+/// update credential route requires, and it is never exposed to the webview.
+const DESKTOP_UPDATE_TOKEN_ENV: &str = "PI_DESKTOP_UPDATE_TOKEN";
 const DESKTOP_INSTANCE_ID_HEADER: &str = "x-pi-desktop-instance";
 #[cfg(not(feature = "custom-protocol"))]
 const DEV_SERVER_URL: &str = "http://127.0.0.1:30141";
@@ -770,6 +774,7 @@ fn start_packaged_server(
     app: &tauri::AppHandle,
     desktop_api_token: &str,
     desktop_instance_id: &str,
+    desktop_update_token: &str,
 ) -> Result<(Url, DesktopServer), Box<dyn std::error::Error>> {
     let resource_dir = child_process_compatible_path(&app.path().resource_dir()?);
     let node_path = bundled_node_path(&resource_dir);
@@ -834,6 +839,9 @@ fn start_packaged_server(
             )
             .env(DESKTOP_API_TOKEN_ENV, desktop_api_token)
             .env(DESKTOP_INSTANCE_ID_ENV, desktop_instance_id)
+            // Removed from the server's environment before any agent, MCP or
+            // terminal child starts (lib/desktop-update-auth.ts).
+            .env(DESKTOP_UPDATE_TOKEN_ENV, desktop_update_token)
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr));
@@ -1328,10 +1336,17 @@ pub fn run() {
         .expect("failed to create desktop API authorization token");
     let desktop_instance_id =
         generate_random_hex().expect("failed to create desktop server instance id");
+    // A fresh token for every launch, so a page that can read the desktop token
+    // (the trusted WebView can) still cannot read the saved LW key: only this
+    // process knows this one and only its own server accepts it.
+    let desktop_update_token =
+        generate_random_hex().expect("failed to create update credential token");
     #[cfg(feature = "custom-protocol")]
     let server_api_token = desktop_api_token.clone();
     #[cfg(feature = "custom-protocol")]
     let server_instance_id = desktop_instance_id.clone();
+    #[cfg(feature = "custom-protocol")]
+    let server_update_token = desktop_update_token.clone();
     let builder = tauri::Builder::default();
     // Must be the first plugin. Windows only: a later launch exits right after
     // this callback runs in the primary instance, which then shows its window.
@@ -1393,7 +1408,11 @@ pub fn run() {
         })
         .manage(CloseQuits(Mutex::new(false)))
         .manage(PopupMenuSelection::default())
-        .manage(DesktopApiToken(desktop_api_token))
+        .manage(DesktopApiToken(desktop_api_token.clone()))
+        .manage(update_proxy::DesktopUpdateChannel::new(
+            desktop_api_token,
+            desktop_update_token,
+        ))
         .invoke_handler(tauri::generate_handler![
             get_desktop_api_token,
             open_external_url,
@@ -1412,6 +1431,7 @@ pub fn run() {
             get_lan_access,
             set_lan_access,
             clear_app_cache,
+            update_install::check_available_update,
             update_install::install_available_update,
             update_install::list_update_sources
         ])
@@ -1440,8 +1460,12 @@ pub fn run() {
             }
 
             #[cfg(feature = "custom-protocol")]
-            let started =
-                start_packaged_server(app.handle(), &server_api_token, &server_instance_id);
+            let started = start_packaged_server(
+                app.handle(),
+                &server_api_token,
+                &server_instance_id,
+                &server_update_token,
+            );
             #[cfg(not(feature = "custom-protocol"))]
             let started = start_development_server(app.handle());
             // Returning the error from setup makes Tauri panic, which Windows
@@ -1454,6 +1478,10 @@ pub fn run() {
                 }
             };
 
+            // The credential channel is read from this launch's own server and
+            // only from a fixed loopback address (see update_proxy.rs).
+            app.state::<update_proxy::DesktopUpdateChannel>()
+                .set_server(&url);
             desktop_log(app.handle(), &format!("server ready at {url}"));
             desktop_log(
                 app.handle(),
