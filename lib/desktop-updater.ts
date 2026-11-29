@@ -195,9 +195,13 @@ export async function installLatestDesktopRelease(
   // be disabled and the settings dialog must already be held open.
   onProgress({ phase: "checking" });
 
-  const [{ invoke }, { listen }] = await Promise.all([
+  // Installation can replace the local server's hashed JS assets before it
+  // returns. Load everything needed to finish (including restart) beforehand:
+  // the old page must never fetch an old chunk after files have been replaced.
+  const [{ invoke }, { listen }, { relaunch }] = await Promise.all([
     import("@tauri-apps/api/core"),
     import("@tauri-apps/api/event"),
+    import("@tauri-apps/plugin-process"),
   ]);
 
   const unlisten = await listen<NativeProgress>("pi-update-progress", (event) => {
@@ -224,7 +228,6 @@ export async function installLatestDesktopRelease(
       targetVersion: outcome.targetVersion,
       sourceHost: outcome.sourceHost,
     });
-    const { relaunch } = await import("@tauri-apps/plugin-process");
     await relaunch();
     return {
       installed: true,
