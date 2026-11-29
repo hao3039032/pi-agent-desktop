@@ -1,5 +1,9 @@
 # Sessions, branching and live events
 
+## Session JSON and HTTP compression
+
+`lib/json-response.ts` returns unencoded JSON for the list and detail routes; Next owns HTTP compression and `Accept-Encoding` negotiation. Do not gzip inside this helper: Next 16.4.6's Node response adapter removes route-supplied framing/encoding headers, so a precompressed body reaches the browser as compressed bytes after its one HTTP decode (or gets compressed twice). Caller-owned cache, Vary and cookie headers remain intact. Unit tests check the route body before transport; `PI_WEB_DESKTOP_BUILD=1 E2E_BROWSER_EXECUTABLE=/path/to/chrome node e2e/response-encoding.mjs` checks the real production HTTP path, encoding negotiation, browser parsing, cookies and file ranges against an isolated fixture after the desktop build.
+
 ## AgentSession lifecycle (`lib/rpc-manager.ts`)
 - One `AgentSessionWrapper` per session id in `globalThis.__piSessions` (`globalThis` survives Next.js hot reload; a module-level Map does not). Concurrent `startRpcSession()` calls share one start Promise (`globalThis.__piStartLocks`). Idle timeout: 10 minutes (`PI_WEB_IDLE_TIMEOUT_MS`, `0` disables).
 - Stop cannot cancel a run awaiting a promise that ignores the abort signal (a third-party extension handler or tool): `inner.abort()` never returns. So Stop (`abort`, `abort_bash`) sets `forceShutdownOnIdle` and arms the idle timer, shutting the wrapper down one idle timeout after the first Stop even while it runs. Later commands (a reload's `get_tools`, Stop again) must not push that deadline back; with `PI_WEB_IDLE_TIMEOUT_MS=0` it still arms, at 10 minutes.
