@@ -11,6 +11,8 @@ test("the LAN scripts start Next through the launcher that marks the server as e
   assert.equal(pkg.scripts["start:lan"], "node scripts/lan-server.mjs start");
   assert.match(source, /PI_WEB_HOSTNAME: HOSTNAME/);
   assert.match(source, /HOSTNAME = "0\.0\.0\.0"/);
+  assert.match(source, /mode === "dev" \? getNextDevArgs\(\) : \[mode\]/);
+  assert.doesNotMatch(source, /"start", "--webpack"/, "the production server keeps its existing arguments");
 });
 
 test("the launcher refuses to listen beyond loopback without a password", () => {

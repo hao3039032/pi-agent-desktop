@@ -59,6 +59,11 @@ test("topbar sits in the main column after the sidebar (sidebar runs full height
   assert.ok(nesting !== -1, "panel close must be followed by outer row, then shell close");
 });
 
+test("the chat entry keeps the artifacts surface and its embedded viewer in a lazy chunk", () => {
+  assert.match(source, /const ArtifactsView = dynamic\(\(\) => import\("\.\/artifacts\/ArtifactsView"\)\.then\(\(m\) => m\.ArtifactsView\), \{ ssr: false \}\)/, "ArtifactsView uses the same lazy overlay pattern as Tasks and Scheduled");
+  assert.doesNotMatch(source, /import \{ ArtifactsView \} from "\.\/artifacts\/ArtifactsView"/, "a static artifacts import puts FileViewer, Markdown and media back into the chat entry");
+});
+
 test("file panel stays a full-height embedded pane", () => {
   const mainColumn = source.indexOf('className="app-main-column"');
   const center = source.indexOf("{/* Center: chat */}");

@@ -1,5 +1,11 @@
 # Layout, settings and client behavior — fork notes
 
+## Lazy file-review surfaces
+
+`LazyFileViewer` is the viewer entry, `LazyChangedFilesTree` isolates @pierre/trees, and `ArtifactsView` is dynamic because its file-output detail statically embeds `FileViewer`; a static AppShell import would put Markdown/media back into the chat entry and make Webpack inline the viewer import. Pointer/focus/touch intent prewarms the same deduplicated loaders, while a plain open shows a local loading indication. A failed chunk is retried in place, never thrown into the app-level error boundary. If the viewer and detail are ready before `FileChangeDiffImpl`, that wrapper keeps its own same-size loading box until the diff implementation mounts; a delayed chunk never leaves a blank diff host. The ordinary project directory remains a light entry with no Pierre/Shiki runtime.
+
+Webpack is the explicit application development bundler because its dynamic-import priority applies to the viewer and the library's highlighter chunks. `next dev --turbopack` is diagnostic only and is not acceptance for this path. An unloaded viewer shows the real module skeleton; an already-loaded module renders directly, without an artificial frame delay. Repeat-open timings include whichever state actually appears.
+
 ## Terminal appearance
 
 `LazyTerminalPanel` caches the imported component and renders it synchronously after

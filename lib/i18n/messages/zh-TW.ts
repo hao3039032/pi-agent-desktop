@@ -6,6 +6,7 @@ export const zhTWLocale: LocalePlugin = {
   label: "繁體中文",
   messages: {
     "common.ok": "確定",
+    "common.retry": "重試",
     "common.language": "語言",
     "common.models": "模型",
     "common.skills": "技能",
@@ -724,6 +725,7 @@ export const zhTWLocale: LocalePlugin = {
     "files.imageLoadFailed": "圖片載入失敗",
     "files.audioLoadFailed": "音訊載入失敗",
     "files.videoLoadFailed": "影片載入失敗",
+    "files.moduleLoadFailed": "檔案面板的這部分無法載入。",
     "files.dropToUpload": "放開滑鼠，上傳至 {directory}",
     "chat.loadingSession": "正在載入工作階段...",
     "chat.runningTool": "正在執行工具...",
@@ -785,6 +787,7 @@ export const zhTWLocale: LocalePlugin = {
     "fileChange.openCurrent": "目前檔案",
     "fileChange.countsUnknown": "此變更的行數不可用",
     "fileChange.highlighterLoading": "正在載入語法高亮…",
+    "fileChange.moduleLoading": "正在載入差異檢視…",
     "fileChange.highlighterFailed": "語法高亮載入失敗，無法顯示差異。",
     "fileChange.retry": "重試",
     "fileChange.historyPruned": "部分修改歷史已依儲存額度清理；這些檔案僅依對話記錄列出。",

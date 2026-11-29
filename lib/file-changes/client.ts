@@ -12,6 +12,7 @@
  * leave first).
  */
 import type { SessionChangeList } from "./types";
+import { invalidateChangeDetailsForSession, resetChangeDetailCacheForTests } from "./detail-cache.ts";
 
 export interface SessionChangeEntry {
   list: SessionChangeList | null;
@@ -83,6 +84,9 @@ export function refreshSessionFileChanges(sessionId: string | null | undefined, 
   ensureEntry(sessionId);
   const current = entries.get(sessionId)!;
   updateEntry(sessionId, { refreshKey: current.refreshKey + 1 });
+  // A refreshed list means the turns' records may have changed with it: the
+  // details cached for this session are history that was just superseded.
+  invalidateChangeDetailsForSession(sessionId);
   emit();
   void fetchSessionFileChanges(sessionId);
 }
@@ -145,4 +149,5 @@ export function resetSessionFileChangesForTests() {
   entries.clear();
   listeners.clear();
   inflight.clear();
+  resetChangeDetailCacheForTests();
 }

@@ -1,6 +1,6 @@
 # Web profile
 
-`npm run web` starts the dev server on `127.0.0.1` and opens `http://127.0.0.1:<port>` in the desktop browser after Next prints `Ready`. The default port is `30141`.
+`npm run web` starts the dev server on `127.0.0.1` and opens `http://127.0.0.1:<port>` in the desktop browser after Next prints `Ready`. The default port is `30141`. The application's development launchers explicitly use Webpack; the shared `getNextDevArgs()` keeps the direct, web, LAN and desktop-started servers on the same bundler. Manual `next dev --turbopack` is reserved for diagnostics because its lazy chunks use Low fetch priority and can stall behind the page's SSE streams.
 
 From WSL, the helper opens the Windows default browser with `powershell.exe -NoProfile -Command Start-Process '<url>'`. On macOS it uses `open`. On other Linux hosts it uses `xdg-open`.
 

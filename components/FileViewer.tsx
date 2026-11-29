@@ -41,6 +41,7 @@ import {
   type FileViewerState,
 } from "@/lib/file-viewer-state";
 import type { NetChangeFlag, TurnChangeDetail } from "@/lib/file-changes/types";
+import { CHANGE_DETAIL_TIMEOUT, fetchChangeDetail, getCachedChangeDetail, subscribeChangeDetailInvalidation, type ChangeDetailAnswer } from "@/lib/file-changes/detail-cache";
 import { FileChangeDiff, type FileChangeDiffInput } from "./FileChangeDiff";
 import type { FileChangeNavigation } from "./FileChangeDiffImpl";
 
@@ -416,21 +417,19 @@ export interface ChangeViewData {
   retry?: () => void;
 }
 
-/** How long a change request may take before the reader is told it timed out. Read per request; a test may shorten it through the global. */
-function changeDetailDeadlineMs(): number {
-  return Number((globalThis as unknown as { __PI_WEB_FILE_CHANGE_DEADLINE_MS__?: number }).__PI_WEB_FILE_CHANGE_DEADLINE_MS__) || 20_000;
-}
-
 function useTurnChangeDetail(intent: FileChangeIntent | undefined, filePath: string): ChangeViewData & { retry?: () => void } {
   const { t } = useI18n();
   // The effect only re-runs for a new question; the translation is read through a ref.
   const tRef = useRef(t);
   tRef.current = t;
-  const [detail, setDetail] = useState<TurnChangeDetail | null>(null);
-  const [loading, setLoading] = useState(Boolean(intent));
+  // A reader returning to a change opens on its cached answer in the first
+  // commit itself: no loading frame before it (the effect below still runs
+  // and finds the same answer).
+  const [detail, setDetail] = useState<TurnChangeDetail | null>(() => (intent ? getCachedChangeDetail(intent, filePath)?.detail ?? null : null));
+  const [loading, setLoading] = useState(() => (intent ? !getCachedChangeDetail(intent, filePath) : false));
   const [error, setError] = useState<string | null>(null);
   // Why there is no detail: `not-recorded` (nothing captured for this turn and path), or the turn is not on the branch the tab names.
-  const [missing, setMissing] = useState<ChangeViewData["missing"]>(undefined);
+  const [missing, setMissing] = useState<ChangeViewData["missing"]>(() => (intent ? getCachedChangeDetail(intent, filePath)?.missing : undefined));
   // A failed request can be asked again; the token only has to change.
   const [retryToken, setRetryToken] = useState(0);
   useEffect(() => {
@@ -441,48 +440,49 @@ function useTurnChangeDetail(intent: FileChangeIntent | undefined, filePath: str
       setMissing(undefined);
       return;
     }
-    const params = new URLSearchParams({ anchor: intent.anchorEntryId, path: filePath });
-    if (intent.leafId) params.set("leaf", intent.leafId);
-    const controller = new AbortController();
-    // Two ways a request stops early: the deadline (the reader must be told,
-    // and the view must stop loading) or the question changed / the viewer went
-    // away (nothing to say). A stale detail is never left standing as if it
-    // were the answer to the new question.
-    let timedOut = false;
-    setLoading(true);
-    setError(null);
-    setMissing(undefined);
-    setDetail(null);
-    const deadline = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, changeDetailDeadlineMs());
-    fetch(`/api/sessions/${encodeURIComponent(intent.sessionId)}/file-changes/detail?${params.toString()}`, { signal: controller.signal })
-      .then(async (response) => {
-        if (controller.signal.aborted) return;
-        const body = await response.json().catch(() => ({})) as TurnChangeDetail & { error?: string; code?: string };
-        if (controller.signal.aborted) return;
-        if (!response.ok) {
-          // A 404 is an answer, not an outage: the turn has no record of this
-          // path, or is not on the branch the tab names.
-          if (response.status === 404) setMissing(body.code === "unknown-leaf" || body.code === "branch-empty" ? "off-branch" : "not-recorded");
-          else setError(body.error ?? `HTTP ${response.status}`);
-          return;
-        }
-        setDetail(body);
-      })
-      .catch((cause) => {
-        if (controller.signal.aborted && !timedOut) return;
-        setError(timedOut ? tRef.current("fileChange.loadTimeout") : String(cause));
-      })
-      .finally(() => {
-        clearTimeout(deadline);
-        if (timedOut || !controller.signal.aborted) setLoading(false);
-      });
-    return () => {
-      clearTimeout(deadline);
-      controller.abort();
+    let cancelled = false;
+    const applyAnswer = (answer: ChangeDetailAnswer) => {
+      setDetail(answer.detail);
+      setMissing(answer.missing);
+      setError(null);
+      setLoading(false);
     };
+    const load = (force: boolean) => {
+      const cached = getCachedChangeDetail(intent, filePath);
+      if (cached && !force) {
+        applyAnswer(cached);
+        return;
+      }
+      setDetail(null);
+      setError(null);
+      setMissing(undefined);
+      setLoading(true);
+      fetchChangeDetail(intent, filePath, { force }).then(
+        (answer) => { if (!cancelled) applyAnswer(answer); },
+        (cause: unknown) => {
+          if (cancelled) return;
+          setError((cause as { code?: unknown }).code === CHANGE_DETAIL_TIMEOUT
+            ? tRef.current("fileChange.loadTimeout")
+            : String(cause));
+          setLoading(false);
+        },
+      );
+    };
+    const unsubscribe = subscribeChangeDetailInvalidation(intent.sessionId, (reason) => {
+      if (cancelled) return;
+      if (reason === "authorization") {
+        // A refusal must not leave an old body on any mounted viewer, and
+        // must not start an automatic 403 retry loop.
+        setDetail(null);
+        setMissing(undefined);
+        setError(tRef.current("fileChange.loadFailed"));
+        setLoading(false);
+        return;
+      }
+      load(false);
+    });
+    load(retryToken > 0);
+    return () => { cancelled = true; unsubscribe(); };
   }, [intent, filePath, retryToken]);
   return { detail, loading, error, missing, retry: () => setRetryToken((token) => token + 1) };
 }
@@ -1332,6 +1332,7 @@ function TextFileViewer({
   const diffStyle = isMobile ? "unified" : panelDiffStyle;
   const change = useTurnChangeDetail(changeIntent, filePath);
   const [data, setData] = useState<FileData | null>(null);
+  const diskViewActiveRef = useRef(true);
   const [gitDiff, setGitDiff] = useState<GitFileDiffResponse | null>(null);
   const [gitDiffLoading, setGitDiffLoading] = useState(false);
   const [gitDiffResolved, setGitDiffResolved] = useState(false);
@@ -1431,6 +1432,7 @@ function TextFileViewer({
   ]);
 
   const fetchContent = useCallback((filePath: string, offset = 0) => {
+    if (!diskViewActiveRef.current) return Promise.resolve(null);
     const requestId = ++contentRequestRef.current;
     return fetch(getFileApiUrl(filePath, "read", sourceSessionId, { offset: offset || undefined }))
       .then((r) => r.json())
@@ -1454,6 +1456,7 @@ function TextFileViewer({
   }, [sourceSessionId]);
 
   const fetchGitDiff = useCallback(async (targetPath: string) => {
+    if (!diskViewActiveRef.current) return;
     const requestId = ++gitDiffRequestRef.current;
     setGitDiffLoading(true);
     if (!cwd) {
@@ -1479,10 +1482,33 @@ function TextFileViewer({
     }
   }, [cwd]);
 
-  // Reset and load the file itself when its identity changes. Live watching is
-  // managed separately so pausing it never clears the displayed content.
+  // The turn's change is history: it shows even when the file is gone from
+  // disk now, so while the reader is looking at it the disk is not asked at
+  // all — the current file's contents, its HEAD comparison and the disk
+  // watch are all requests for the disk-backed modes, and none of them may
+  // block or compete with the turn's detail. Entering a disk view (re)fetches
+  // and (re)subscribes: the watch was off while history was shown, so the
+  // disk may have moved under it.
+  const diskViewActive = !(changeIntent && displayMode === "change");
+  // Updated during the render that leaves history, before the old watch's
+  // passive cleanup runs: a connected event already queued by that watch
+  // must not read the disk after the reader has returned to the change.
+  diskViewActiveRef.current = diskViewActive;
+
+  // Reset and load the file itself when its identity changes, or when a disk
+  // view becomes the one shown (back from the turn's change: the content is
+  // re-read, never assumed). Live watching is managed separately so pausing
+  // it never clears the displayed content.
   useEffect(() => {
     let active = true;
+    if (!diskViewActive) {
+      // History only: no disk request is made for it. The loading state must
+      // not stay set either — the change view owns what is shown.
+      setLoading(false);
+      return () => {
+        active = false;
+      };
+    }
     setLoading(true);
     setError(null);
     setData(null);
@@ -1497,7 +1523,7 @@ function TextFileViewer({
     return () => {
       active = false;
     };
-  }, [filePath, fetchContent, sourceSessionId]);
+  }, [filePath, fetchContent, sourceSessionId, diskViewActive]);
 
   useEffect(() => {
     setWatching(false);
@@ -1507,9 +1533,14 @@ function TextFileViewer({
       esRef.current = null;
     }
 
-    if (!watchEnabled) return;
+    // The watch keeps the disk-backed views live; the turn's change is
+    // history and does not follow the disk. Returning to a disk view opens
+    // it again — its `connected` reads the current state at once.
+    if (!watchEnabled || !diskViewActive) return;
 
+    let active = true;
     const synchronize = () => {
+      if (!active || !diskViewActiveRef.current) return;
       void fetchContent(filePath);
       void fetchGitDiff(filePath);
     };
@@ -1518,6 +1549,7 @@ function TextFileViewer({
     esRef.current = es;
 
     es.addEventListener("connected", () => {
+      if (!active) return;
       setWatching(true);
       // The server emits connected only after its watcher exists. Reading now
       // closes the gap between the last snapshot and live events.
@@ -1538,14 +1570,19 @@ function TextFileViewer({
     es.onerror = markDisconnected;
 
     return () => {
+      active = false;
       es.close();
       if (esRef.current === es) esRef.current = null;
     };
-  }, [filePath, fetchContent, fetchGitDiff, sourceSessionId, watchEnabled]);
+  }, [filePath, fetchContent, fetchGitDiff, sourceSessionId, watchEnabled, diskViewActive]);
 
   useEffect(() => {
+    // The HEAD comparison belongs to the disk-backed views; a tab opened on
+    // the turn's change asks for it only when the reader enters one (the
+    // toolbar's Diff entry appears then — entering asks).
+    if (!diskViewActive) return;
     void fetchGitDiff(filePath);
-  }, [fetchGitDiff, filePath, gitRefreshKey]);
+  }, [fetchGitDiff, filePath, gitRefreshKey, diskViewActive]);
 
   const hasGitDiff = gitDiff?.supported === true && typeof gitDiff.patch === "string";
   const isDeletedDiff = hasGitDiff && gitDiff.status === "deleted";
@@ -1794,9 +1831,14 @@ function TextFileViewer({
     change.loading,
   ]);
 
-  if ((loading && !hasChangeView) || (requestedInitialDisplayMode === "diff" && gitDiffLoading && !data) || (wantsChange && change.loading && change.detail === null && change.error === null)) {
+  // A disk view whose content has not been asked for yet (the reader just
+  // left the turn's change, whose disk requests were never made): the pane
+  // says it is loading — it never renders a metadata line that assumes a
+  // file it has not read.
+  const diskContentPending = diskViewActive && !data && !error && !sourceFailed;
+  if (diskContentPending || (loading && !hasChangeView) || (requestedInitialDisplayMode === "diff" && gitDiffLoading && !data) || (wantsChange && change.loading && change.detail === null && change.error === null)) {
     return (
-      <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: "var(--fs-body)" }}>
+      <div className="file-viewer-loading" role="status" style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: "var(--fs-body)" }}>
         {t("i18n.loading")}
       </div>
     );
@@ -1825,6 +1867,10 @@ function TextFileViewer({
   const changeLabel = change.detail
     ? `${t(CHANGE_STATUS_KEYS[change.detail.status])} · +${change.detail.added} −${change.detail.removed}`
     : undefined;
+  // In the change view the disk is never asked for, so its facts (language,
+  // line count, size) are not there to state: the turn's change is what the
+  // metadata line is about, and while its answer is missing or refused the
+  // line names the history — never a file it has not read.
   const metadata = effectiveDisplayMode === "change" && changeLabel
     ? changeLabel
     : sourceFailed
@@ -1833,7 +1879,9 @@ function TextFileViewer({
         ? t("files.deleted")
         : isBinary
           ? `${t("files.binary")} · ${formatSize(data!.size)}`
-          : `${language} · ${lines.length} lines · ${formatSize(data!.size)}`;
+          : data
+            ? `${language} · ${lines.length} lines · ${formatSize(data!.size)}`
+            : t("fileChange.history");
 
   return (
     <div className="file-viewer-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden", position: "relative" }}>

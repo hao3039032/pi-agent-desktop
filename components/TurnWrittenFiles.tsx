@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useFileContextMenu } from "@/hooks/useFileContextMenu";
 import { useI18n } from "@/hooks/useI18n";
 import { encodeFilePathForApi, getFileName } from "@/lib/file-paths";
@@ -8,7 +8,8 @@ import type { FileChangeIntent } from "@/lib/file-viewer-state";
 import type { TurnChangeSummary } from "@/lib/file-changes/types";
 import type { WrittenFile } from "@/lib/turn-written-files";
 import { getFileIcon } from "./FileIcons";
-import { preloadFileChangeDiff } from "./FileChangeDiff";
+import { preloadFileChangeDiffHighlighter } from "./FileChangeDiff";
+import { preloadFileViewer } from "./LazyFileViewer";
 
 /** A row's numbers: the capture's net change when the turn has one, else the transcript's own estimate. */
 interface CardRow {
@@ -128,15 +129,17 @@ export function TurnWrittenFiles({ files, changes, onOpenFile, onOpenChange, ses
     return [...byPath.values()];
   }, [files, changes]);
   const missing = useMissingFiles(rows.map((row) => row.filePath), sessionId);
-  // A row of this card opens the diff: load the diff library and its syntax
-  // highlighter now, through the same lazy import the diff itself uses (the
-  // chat's bundle stays free of them), so the diff renders when clicked
-  // instead of after a blank wait for its first load.
+  // A row of this card opens the diff: the reader's pointer, touch or focus on
+  // one is the intent — the viewer's and the diff renderer's chunks and the
+  // row's language start loading then, through the same lazy imports the diff
+  // itself uses, so the diff renders when clicked. One deduplicated load per
+  // page no matter how many cards are mounted; a card that is never pointed
+  // at downloads nothing.
   const canOpenChange = Boolean(onOpenChange && sessionId && turnAnchorEntryId);
-  useEffect(() => {
-    if (!canOpenChange) return;
-    void preloadFileChangeDiff().catch(() => {});
-  }, [canOpenChange]);
+  const warmOpen = useCallback((filePath: string) => {
+    void preloadFileViewer().catch(() => {});
+    void preloadFileChangeDiffHighlighter({ paths: [filePath] });
+  }, []);
   if (rows.length === 0 && files.length === 0) return null;
 
   // Totals sum only changes whose counts were computed; an expired or withheld
@@ -180,6 +183,9 @@ export function TurnWrittenFiles({ files, changes, onOpenFile, onOpenChange, ses
               if (canOpenChange) onOpenChange?.(filePath, { sessionId: sessionId!, anchorEntryId: turnAnchorEntryId!, leafId: turnLeafId ?? null });
               else onOpenFile?.(filePath);
             }}
+            onPointerEnter={() => warmOpen(filePath)}
+            onTouchStart={() => warmOpen(filePath)}
+            onFocus={() => warmOpen(filePath)}
             onContextMenu={(event) => showFileMenu(event, { filePath })}
           >
             <span className="turn-files-icon">{getFileIcon(name, 14)}</span>

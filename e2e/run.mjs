@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { createRequire } from "node:module";
 import { checkFilePanel, filePanelFixture, filePanelStylesheet } from "./file-panel.mjs";
 import { checkExtensionDialogs, extensionSource } from "./extension-dialog.mjs";
 import { checkChatAppearance } from "./chat-appearance.mjs";
@@ -19,6 +20,8 @@ import { checkCodeBackground } from "./code-background.mjs";
 import { createE2EServerEnv } from "../scripts/e2e-server-env.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const require = createRequire(import.meta.url);
+const { getNextDevArgs } = require("../bin/pi-web-node-args.js");
 const mode = process.env.E2E_SERVER_MODE || "dev";
 assert.ok(mode === "dev" || mode === "start", "E2E_SERVER_MODE must be dev or start");
 assert.ok(mode !== "dev" || !existsSync(join(root, ".next/dev/lock")), "Use a checkout without an active dev server");
@@ -157,7 +160,8 @@ try {
   const port = probe.address().port;
   await new Promise((resolve, reject) => probe.close((error) => error ? reject(error) : resolve()));
   const base = `http://127.0.0.1:${port}`;
-  server = spawn(process.execPath, [join(root, "node_modules/next/dist/bin/next"), mode, "-H", "127.0.0.1", "-p", String(port)], {
+  const nextArgs = mode === "dev" ? getNextDevArgs() : [mode];
+  server = spawn(process.execPath, [join(root, "node_modules/next/dist/bin/next"), ...nextArgs, "-H", "127.0.0.1", "-p", String(port)], {
     cwd: root,
     env: serverEnv,
     stdio: ["ignore", "pipe", "pipe"],

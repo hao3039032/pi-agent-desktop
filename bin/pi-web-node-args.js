@@ -8,4 +8,8 @@ function getNextNodeArgs(nextBin, nextArgs, arch = process.arch) {
   return [nextBin, ...nextArgs];
 }
 
-module.exports = { getNextNodeArgs };
+function getNextDevArgs() {
+  return ["dev", "--webpack"];
+}
+
+module.exports = { getNextNodeArgs, getNextDevArgs };

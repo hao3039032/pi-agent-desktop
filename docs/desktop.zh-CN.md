@@ -16,6 +16,8 @@ npm install
 npm run desktop:dev
 ```
 
+Tauri 的 `beforeDevCommand` 执行 `npm run dev`，因此桌面开发与其他入口一致，显式使用 Webpack；`scripts/desktop-dev.mjs` 只负责 Tauri CLI 与桌面 token，不重复传 bundler 参数。手动 `next dev --turbopack` 仅用于诊断，其 Low 优先级懒加载链在文件审查场景下仍可能长时间等待。
+
 这个命令会启动现有的 Next.js dev server，并用原生窗口打开。它不会生成 standalone 服务或修改日常开发使用的 `.next/`。
 
 ## 构建 App 与 DMG

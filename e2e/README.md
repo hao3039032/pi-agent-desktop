@@ -9,7 +9,7 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-The script starts and stops its own Turbopack dev server on an available
+The script starts and stops its own Webpack dev server on an available
 loopback port. Run it in a checkout without an active dev server; Next.js
 shares `.next/dev/lock` within a checkout. All fixtures are created before
 startup in a temporary `PI_CODING_AGENT_DIR` and removed on completion.

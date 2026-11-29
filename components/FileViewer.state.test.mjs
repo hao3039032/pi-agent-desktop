@@ -26,7 +26,9 @@ for (const [name, nextName] of [
 ]) {
   test(`${name} pauses its watcher and synchronizes after connecting`, () => {
     const block = functionBlock(name, nextName);
-    const guard = block.indexOf("if (!watchEnabled) return;");
+    // The text viewer's watch also follows the view mode: the turn's change
+    // is history and does not watch the disk (the request-diet rule).
+    const guard = block.search(/if \(!watchEnabled(?: \|\| !diskViewActive)?\) return;/);
     const eventSource = block.indexOf("new EventSource", guard);
     const synchronize = block.indexOf("synchronize();", eventSource);
 
@@ -36,6 +38,23 @@ for (const [name, nextName] of [
     assert.match(block, /\}, \[[^\]]*watchEnabled[^\]]*\]\);/);
   });
 }
+
+test("the change detail subscribes to invalidation and distinguishes refresh from authorization", () => {
+  const block = functionBlock("useTurnChangeDetail", "ChangeNotice");
+  assert.match(block, /subscribeChangeDetailInvalidation\(intent\.sessionId/);
+  assert.match(block, /if \(reason === "authorization"\)/);
+  assert.match(block, /load\(false\)/, "an ordinary refresh reloads the mounted question");
+  assert.match(block, /fetchChangeDetail\(intent, filePath, \{ force \}\)/, "an explicit retry bypasses a cached failure answer");
+});
+
+test("TextFileViewer invalidates queued disk work as soon as history is shown", () => {
+  const block = functionBlock("TextFileViewer", null);
+  assert.match(block, /diskViewActiveRef\.current = diskViewActive/);
+  assert.match(block, /if \(!diskViewActiveRef\.current\) return Promise\.resolve\(null\)/);
+  assert.match(block, /if \(!diskViewActiveRef\.current\) return;/);
+  assert.match(block, /if \(!active \|\| !diskViewActiveRef\.current\) return/);
+  assert.match(block, /return \(\) => \{\s*active = false;\s*es\.close\(\)/, "the old watch is deactivated before its queued callbacks can synchronize");
+});
 
 test("FileViewer forwards watcher state to every viewer implementation", () => {
   const block = functionBlock("FileViewer", "TextFileViewer");

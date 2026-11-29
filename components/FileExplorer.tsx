@@ -18,7 +18,10 @@ import { droppedItems } from "@/hooks/useDragDrop";
 import { buildSearchTree, type SearchTreeNode } from "@/lib/search-tree";
 import type { FileChangeIntent } from "@/lib/file-viewer-state";
 import type { TurnChangeSummary } from "@/lib/file-changes/types";
-import { ChangedFilesTree, type ChangedFileItem } from "./ChangedFilesTree";
+import type { ChangedFileItem } from "./ChangedFilesTree";
+import { LazyChangedFilesTree, preloadChangedFilesTree } from "./LazyChangedFilesTree";
+import { preloadFileChangeDiffHighlighter } from "./FileChangeDiff";
+import { preloadFileViewer } from "./LazyFileViewer";
 import { AppSelect } from "./AppSelect";
 import type { TurnChangeList } from "@/lib/file-changes/types";
 import type { FileTreeHiddenReason } from "@/lib/file-tree-visibility";
@@ -107,9 +110,15 @@ async function responseError(res: Response, fallback: string): Promise<Error> {
   return new Error(message);
 }
 
-async function fetchEntries(dirPath: string, showHidden = false): Promise<FileNode[]> {
+// How long a directory listing may take before the reader is told it timed
+// out (with a retry). Read per request; a test may shorten it through the global.
+function fileListDeadlineMs(): number {
+  return Number((globalThis as unknown as { __PI_WEB_FILE_LIST_DEADLINE_MS__?: number }).__PI_WEB_FILE_LIST_DEADLINE_MS__) || 20_000;
+}
+
+async function fetchEntries(dirPath: string, showHidden = false, signal?: AbortSignal): Promise<FileNode[]> {
   const encoded = encodeFilePathForApi(dirPath);
-  const res = await fetch(`/api/files/${encoded}?type=list${showHidden ? "&hidden=1" : ""}`);
+  const res = await fetch(`/api/files/${encoded}?type=list${showHidden ? "&hidden=1" : ""}`, { signal });
   if (!res.ok) throw await responseError(res, "Failed to load files");
   const data = await res.json() as { entries?: FileEntry[] };
   return (data.entries ?? []).map((e) => ({
@@ -136,9 +145,9 @@ async function allowOutsideLink(linkPath: string, target: string): Promise<void>
   if (!res.ok) throw await responseError(res, "Failed to allow the linked folder");
 }
 
-async function fetchGitStatus(cwd: string): Promise<GitStatusResponse> {
+async function fetchGitStatus(cwd: string, signal?: AbortSignal): Promise<GitStatusResponse> {
   const params = new URLSearchParams({ cwd });
-  const res = await fetch(`/api/git/status?${params.toString()}`);
+  const res = await fetch(`/api/git/status?${params.toString()}`, { signal });
   if (!res.ok) throw new Error(`Failed to load Git status (HTTP ${res.status})`);
   return res.json() as Promise<GitStatusResponse>;
 }
@@ -334,6 +343,12 @@ export function TreeNode({
     }
   }, [node.isDir, node.fullPath, node.name, loaded, open, pendingLinkTarget, loadChildren, onOpenFile, onToggleExpanded]);
 
+  // A file row the reader is pointing at or focused on opens the viewer on
+  // click: its chunk starts loading at that intent, not after the click.
+  const warmFileOpen = useCallback(() => {
+    void preloadFileViewer().catch(() => {});
+  }, []);
+
   const handleAllowLink = useCallback(async (event: React.MouseEvent) => {
     event.stopPropagation();
     if (!pendingLinkTarget) return;
@@ -371,6 +386,8 @@ export function TreeNode({
         }}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
+        onPointerEnter={!node.isDir ? warmFileOpen : undefined}
+        onFocus={!node.isDir ? warmFileOpen : undefined}
         onDragOver={node.isDir && onDropFiles ? (event) => {
           if (!event.dataTransfer.types.includes("Files")) return;
           event.preventDefault();
@@ -668,10 +685,18 @@ function ChangeRow({
   const lastSlash = rel.lastIndexOf("/");
   const dirPart = !treeMode && lastSlash >= 0 ? rel.slice(0, lastSlash + 1) : "";
   const baseName = treeMode ? name : (lastSlash >= 0 ? rel.slice(lastSlash + 1) : rel);
+  // Hovering a row the click will open on the HEAD diff: the viewer's and the
+  // diff renderer's chunks start loading now, at the priority the click
+  // deserves, instead of after it.
+  const warmOpen = () => {
+    void preloadFileViewer().catch(() => {});
+    void preloadFileChangeDiffHighlighter({ paths: [status.filePath] });
+  };
   return (
     <div
       onClick={() => onOpenFile(status.filePath, name, { modeHint: "diff" })}
       onMouseEnter={() => setHovered(true)}
+      onPointerEnter={warmOpen}
       onMouseLeave={() => setHovered(false)}
       title={status.filePath}
       style={{
@@ -791,11 +816,19 @@ function TurnChangeRow({ item, cwd, intent, onOpenFile, onAtMention, t }: {
   const name = getFileName(item.path);
   const rel = getRelativeFilePath(item.path, cwd);
   const status = item.change?.status ?? "unavailable";
+  // Hovering a row the click will open on this turn's change: the viewer's
+  // and the diff renderer's chunks (and the row's language) start loading
+  // now instead of after the click.
+  const warmOpen = () => {
+    void preloadFileViewer().catch(() => {});
+    void preloadFileChangeDiffHighlighter({ paths: [item.path] });
+  };
   return (
     <div
       data-turn-change={status}
       onClick={() => onOpenFile(item.path, name, intent && item.change ? { change: intent } : { modeHint: "diff" })}
       onMouseEnter={() => setHovered(true)}
+      onPointerEnter={warmOpen}
       onMouseLeave={() => setHovered(false)}
       title={item.path}
       className="turn-change-row"
@@ -894,6 +927,12 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   const [searchExpanded, setSearchExpanded] = useState<Set<string>>(new Set());
   const searchInputRef = useRef<HTMLInputElement>(null);
   const prevCwdRef = useRef<string | null>(null);
+  // The cwd whose listing is on screen, and the generation of the request that
+  // owns the panel: a late answer from an older request never replaces the
+  // newer one's rows, and StrictMode's cleaned-up first run owns nothing.
+  const listedCwdRef = useRef<string | null>(null);
+  const listRequestRef = useRef(0);
+  const gitRequestRef = useRef(0);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const refreshToken = `${refreshKey ?? 0}:${treeRefreshKey}`;
   const uploadBusy = uploadPhase !== "idle";
@@ -1099,6 +1138,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
 
   useEffect(() => {
     const cwdChanged = prevCwdRef.current !== cwd;
+    // A refresh of the cwd whose rows are on screen is a background refresh:
+    // the shown content, expansion and scroll stay while the answer comes.
+    const backgroundRefresh = listedCwdRef.current === cwd;
     prevCwdRef.current = cwd;
 
     // Reset expanded state only when cwd changes, not on refreshKey bumps
@@ -1110,34 +1152,65 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       setUploadError(null);
     }
 
-    setLoading(cwdChanged);
+    // Loading until this cwd's first answer arrives: a background refresh
+    // keeps the rows, and the first listing of a cwd never shows "no files"
+    // before its answer — StrictMode's second effect run used to clear the
+    // loading state early through `cwdChanged === false` while the request
+    // was still on its way, which read as an empty project.
+    setLoading(!backgroundRefresh);
     setError(null);
-    let cancelled = false;
-    fetchEntries(cwd, showHidden)
-      .then((entries) => { if (!cancelled) setRoots(entries); })
-      .catch((e) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+    const requestId = ++listRequestRef.current;
+    const controller = new AbortController();
+    let timedOut = false;
+    const deadline = setTimeout(() => { timedOut = true; controller.abort(); }, fileListDeadlineMs());
+    fetchEntries(cwd, showHidden, controller.signal)
+      .then((entries) => {
+        if (requestId !== listRequestRef.current) return; // a newer request owns the panel
+        listedCwdRef.current = cwd;
+        setRoots(entries);
+      })
+      .catch((e) => {
+        if (requestId !== listRequestRef.current) return;
+        // The deadline is a failure the reader can retry; the cleanup's abort
+        // (the question changed, or the effect re-ran) says nothing.
+        if (timedOut) setError(`request timed out after ${fileListDeadlineMs()}ms`);
+        else if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        clearTimeout(deadline);
+        if (requestId === listRequestRef.current) setLoading(false);
+      });
+    return () => {
+      clearTimeout(deadline);
+      controller.abort();
+    };
   }, [cwd, refreshKey, treeRefreshKey, showHidden]);
 
   useEffect(() => {
-    let cancelled = false;
-    fetchGitStatus(cwd)
+    const requestId = ++gitRequestRef.current;
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), fileListDeadlineMs());
+    fetchGitStatus(cwd, controller.signal)
       .then((status) => {
-        if (!cancelled) {
-          setGitFiles(status.isGitRepository ? status.files : []);
-          setGitLineStats(status.isGitRepository
-            ? { additions: status.additions, deletions: status.deletions }
-            : { additions: 0, deletions: 0 });
-        }
+        if (requestId !== gitRequestRef.current) return; // a newer request owns the letters
+        setGitFiles(status.isGitRepository ? status.files : []);
+        setGitLineStats(status.isGitRepository
+          ? { additions: status.additions, deletions: status.deletions }
+          : { additions: 0, deletions: 0 });
       })
       .catch(() => {
-        if (!cancelled) {
+        // Git is decoration beside the file names: it neither blocks the
+        // listing nor shows an error; a slow repo only means no letters yet.
+        if (requestId === gitRequestRef.current) {
           setGitFiles([]);
           setGitLineStats({ additions: 0, deletions: 0 });
         }
-      });
-    return () => { cancelled = true; };
+      })
+      .finally(() => { clearTimeout(deadline); });
+    return () => {
+      clearTimeout(deadline);
+      controller.abort();
+    };
   }, [cwd, refreshKey, treeRefreshKey]);
 
   useEffect(() => {
@@ -1178,6 +1251,12 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       setPref(APP_PREF_KEYS.changesViewMode, next);
       return next;
     });
+  }, []);
+
+  // Pointer or focus on the toggle is the reader saying they are about to
+  // enter the tree: start the tree module's download then, not after the click.
+  const preloadTreeForIntent = useCallback(() => {
+    void preloadChangedFilesTree().catch(() => {});
   }, []);
 
   // F4: a file drag over the panel. Folder rows claim it (dropTargetPath);
@@ -1474,6 +1553,8 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
               type="button"
               className="file-changes-view-toggle"
               onClick={handleChangesViewModeToggle}
+              onPointerEnter={preloadTreeForIntent}
+              onFocus={preloadTreeForIntent}
               title={changesViewMode === "list" ? t("files.viewAsTree") : t("files.viewAsList")}
               aria-label={changesViewMode === "list" ? t("files.viewAsTree") : t("files.viewAsList")}
               aria-pressed={changesViewMode === "tree"}
@@ -1517,7 +1598,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
           {changedItems.length === 0 ? (
             <div className="file-changes-scope-empty">{changesScope === "git" ? t("i18n.noChanges") : t("changedFiles.noTurns")}</div>
           ) : changesViewMode === "tree" ? (
-            <ChangedFilesTree
+            <LazyChangedFilesTree
               cwd={cwd}
               items={changedItems}
               intent={changesScope === "turn" ? scopeIntent : null}

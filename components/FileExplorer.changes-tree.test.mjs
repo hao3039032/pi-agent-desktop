@@ -8,8 +8,14 @@ const tree = (await readFile(new URL("./ChangedFilesTree.tsx", import.meta.url),
 test("the Git changes switch between a flat list and a folder tree, remembered per browser (F2)", () => {
   assert.match(source, /getPref\(APP_PREF_KEYS\.changesViewMode\) === "tree" \? "tree" : "list"/);
   assert.match(source, /setPref\(APP_PREF_KEYS\.changesViewMode, next\)/);
-  assert.match(source, /\) : changesViewMode === "tree" \? \(\s*<ChangedFilesTree/);
+  assert.match(source, /\) : changesViewMode === "tree" \? \(\s*<LazyChangedFilesTree/);
   assert.match(source, /aria-pressed=\{changesViewMode === "tree"\}/);
+  // The tree renderer (and @pierre/trees with it) is a lazy chunk: only the
+  // type crosses into the explorer's module graph, so the ordinary project
+  // directory tree neither bundles nor downloads it.
+  assert.match(source, /import type \{ ChangedFileItem \} from "\.\/ChangedFilesTree";/);
+  assert.doesNotMatch(source, /import \{ ChangedFilesTree(?:,| \}) /);
+  assert.match(source, /preloadChangedFilesTree/);
 });
 
 test("two scopes shown one at a time and never blended: the Git scope opens on HEAD, the turn scope on that turn's change", () => {

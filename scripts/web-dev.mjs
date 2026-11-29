@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const { getHelpText, parseLaunchOptions } = require("../bin/pi-web-options.js");
-const { getNextNodeArgs } = require("../bin/pi-web-node-args.js");
+const { getNextNodeArgs, getNextDevArgs } = require("../bin/pi-web-node-args.js");
 const { wireChildProcessLifecycle } = require("../bin/process-lifecycle.js");
 const { attachReadyHandoff, shouldOpenBrowser } = require("../lib/browser-open.js");
 
@@ -46,7 +46,7 @@ function resolveNextBin() {
 const nextBin = resolveNextBin();
 const child = spawn(
   process.execPath,
-  getNextNodeArgs(nextBin, ["dev", "-H", "127.0.0.1", "-p", launchOptions.port]),
+  getNextNodeArgs(nextBin, [...getNextDevArgs(), "-H", "127.0.0.1", "-p", launchOptions.port]),
   {
     cwd: pkgDir,
     stdio: ["inherit", "pipe", "inherit"],

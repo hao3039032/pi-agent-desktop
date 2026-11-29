@@ -21,6 +21,10 @@ Fork-owned notes moved out of `AGENTS.md` to keep it short. The upstream doc on 
 - `lib/workspace-state.ts` restores the last session/cwd/file tabs on cold start. URL params always win over the persisted workspace.
 - LW deliberately removes the global local-server offline banner and its `/api/home` health polling: transient internal connection failures should not interrupt users with a confusing app-wide warning. Session SSE reconnection and operation-specific error handling remain unchanged; do not restore the separate health probe on an upstream merge.
 
+## Development startup
+
+`npm run desktop:dev` runs `scripts/desktop-dev.mjs`, which starts the Tauri CLI; `src-tauri/tauri.conf.json` then runs `npm run dev` as `beforeDevCommand`. The direct script therefore needs no bundler flag of its own. `package.json`, `scripts/web-dev.mjs` and `scripts/lan-server.mjs` use the same explicit Webpack development arguments through `bin/pi-web-node-args.js` (`getNextDevArgs()`). Production `next start` and the standalone build are unchanged. Manual Turbopack development is diagnostic only; its Low-priority dynamic chunks do not meet the file-review loading target.
+
 ## What must not be inside a package
 - A staged payload carries no `.pi/`, no `Bearer ak_`, no armoured private key and no `src-tauri/target` leftover. `outputFileTracingExcludes` is inert on Windows (Next joins the drive path before picomatch), so the defence that holds is in `scripts/prepare-desktop.mjs`: it clears build output before tracing, prunes the traced `.pi/`, and runs the throwing scan of `scripts/packaged-payload.mjs` twice (traced standalone, then `src-tauri/resources`). `npm run desktop:check-payload [--root <dir>]` re-runs it on a built tree.
 - `desktop:prepare` deletes `src-tauri/resources/{server,node}`, the helper `.app` and `target/<profile>/{resources,bundle}` / `target/nsis`, so **locally built dmg/deb/NSIS installers are removed**; the cargo cache stays.

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const { checkNetworkExposure } = require("../bin/network-exposure-warning.js");
 const { wireChildProcessLifecycle } = require("../bin/process-lifecycle.js");
+const { getNextDevArgs } = require("../bin/pi-web-node-args.js");
 
 const HOSTNAME = "0.0.0.0";
 const mode = process.argv[2];
@@ -23,7 +24,8 @@ if (exposure?.fatal) process.exit(1);
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const nextBin = path.join(root, "node_modules", "next", "dist", "bin", "next");
-const child = spawn(process.execPath, [nextBin, mode, "-H", HOSTNAME, "-p", "30141"], {
+const nextArgs = mode === "dev" ? getNextDevArgs() : [mode];
+const child = spawn(process.execPath, [nextBin, ...nextArgs, "-H", HOSTNAME, "-p", "30141"], {
   cwd: root,
   stdio: "inherit",
   env: { ...process.env, PI_WEB_HOSTNAME: HOSTNAME },

@@ -6,6 +6,7 @@ export const enLocale: LocalePlugin = {
   label: "English",
   messages: {
     "common.ok": "OK",
+    "common.retry": "Retry",
     "common.language": "Language",
     "common.models": "Models",
     "common.skills": "Skills",
@@ -724,6 +725,7 @@ export const enLocale: LocalePlugin = {
     "files.imageLoadFailed": "Failed to load image",
     "files.audioLoadFailed": "Failed to load audio",
     "files.videoLoadFailed": "Failed to load video",
+    "files.moduleLoadFailed": "This part of the file panel could not be loaded.",
     "files.dropToUpload": "Release to upload to {directory}",
     "chat.loadingSession": "Loading session...",
     "chat.runningTool": "Running tool...",
@@ -785,6 +787,7 @@ export const enLocale: LocalePlugin = {
     "fileChange.openCurrent": "Current file",
     "fileChange.countsUnknown": "Line counts are unavailable for this change",
     "fileChange.highlighterLoading": "Loading syntax highlighting…",
+    "fileChange.moduleLoading": "Loading the diff view…",
     "fileChange.highlighterFailed": "Syntax highlighting could not be loaded; the diff cannot be shown without it.",
     "fileChange.retry": "Retry",
     "fileChange.historyPruned": "Some change history was removed by the storage limit; these files are listed from the conversation alone.",

@@ -21,6 +21,8 @@
 npm run dev   # port 30141
 ```
 
+All application development entry points (`npm run dev`, `npm run web`, `npm run dev:lan` and the Tauri `beforeDevCommand` behind `npm run desktop:dev`) explicitly use **Webpack**. Its public dynamic-import fetch-priority control is required for the file-review loading path. A manual `next dev --turbopack` is a diagnostic only: its low-priority lazy chunks can remain behind the page's SSE streams; it is not the supported application default. Production builds already use Webpack.
+
 Typecheck: `node_modules/.bin/tsc --noEmit` · Lint: `npm run lint`
 
 **Never run `next build` during dev**: it pollutes `.next/` and breaks `npm run dev`.

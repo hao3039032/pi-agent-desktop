@@ -6,6 +6,7 @@ export const zhCNLocale: LocalePlugin = {
   label: "简体中文",
   messages: {
     "common.ok": "确定",
+    "common.retry": "重试",
     "common.language": "语言",
     "common.models": "模型",
     "common.skills": "技能",
@@ -724,6 +725,7 @@ export const zhCNLocale: LocalePlugin = {
     "files.imageLoadFailed": "图片加载失败",
     "files.audioLoadFailed": "音频加载失败",
     "files.videoLoadFailed": "视频加载失败",
+    "files.moduleLoadFailed": "文件面板的这部分无法加载。",
     "files.dropToUpload": "松开鼠标，上传到 {directory}",
     "chat.loadingSession": "正在加载会话...",
     "chat.runningTool": "正在运行工具...",
@@ -785,6 +787,7 @@ export const zhCNLocale: LocalePlugin = {
     "fileChange.openCurrent": "当前文件",
     "fileChange.countsUnknown": "此修改的行数不可用",
     "fileChange.highlighterLoading": "正在加载语法高亮…",
+    "fileChange.moduleLoading": "正在加载差异视图…",
     "fileChange.highlighterFailed": "语法高亮加载失败，无法显示差异。",
     "fileChange.retry": "重试",
     "fileChange.historyPruned": "部分修改历史已按存储额度清理；这些文件仅根据对话记录列出。",

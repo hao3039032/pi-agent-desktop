@@ -24,10 +24,19 @@ import { LazyTerminalPanel as TerminalPanel, preloadTerminalPanel } from "./Lazy
 // Heavy, rarely-used surfaces are code-split out of the main bundle. The
 // config modals may never be opened at all; FileViewer drags in markdown +
 // syntax highlighting a second time and only matters once a file tab opens.
-const FileViewer = dynamic(() => import("./FileViewer").then((m) => m.FileViewer), { ssr: false });
-const FileExplorer = dynamic(() => import("./FileExplorer").then((m) => m.FileExplorer), { ssr: false });
+// The file explorer is the workbench's own directory tree: it loads with the
+// app (a light module — the changed-files tree and everything Pierre-backed
+// stays a lazy chunk it opens on demand), so showing the files never waits
+// for a chunk download behind the page's event streams.
 const TasksView = dynamic(() => import("./tasks/TasksView").then((m) => m.TasksView), { ssr: false });
 const ScheduledView = dynamic(() => import("./scheduled/ScheduledView").then((m) => m.ScheduledView), { ssr: false });
+// Artifacts' file-output detail embeds FileViewer. Keep that whole surface
+// out of the chat entry: a static import here puts Markdown, media and the
+// diff back into the page bundle and lets Webpack inline LazyFileViewer's
+// dynamic import instead of downloading it when a file is opened.
+const ArtifactsView = dynamic(() => import("./artifacts/ArtifactsView").then((m) => m.ArtifactsView), { ssr: false });
+import { FileExplorer } from "./FileExplorer";
+import { LazyFileViewer as FileViewer } from "./LazyFileViewer";
 import { openFileTab, saveFileViewerState } from "./file-tab-state";
 import type { FileChangeIntent } from "@/lib/file-viewer-state";
 import { useSessionFileChanges } from "@/hooks/useSessionFileChanges";
@@ -67,7 +76,6 @@ import { SessionChatPanel } from "./SessionChatPanel";
 import { newTerminalTab, restoreTerminalTabs, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { artifactPanelTab, artifactTabId, artifactTabsForSession, upsertArtifactTab, type ArtifactTab } from "./artifact-tabs";
 import { ArtifactPanel } from "./ArtifactPanel";
-import { ArtifactsView } from "./artifacts/ArtifactsView";
 import { setArtifactOpener, useArtifactTitles } from "@/lib/artifact-store";
 import { useAudio } from "@/hooks/useAudio";
 import { copyText } from "@/lib/clipboard";

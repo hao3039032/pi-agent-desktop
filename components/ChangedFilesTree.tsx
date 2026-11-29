@@ -13,7 +13,7 @@
 // path back to the absolute path the item was given with; directories the
 // library synthesizes are never opened as files.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { FileTree, useFileTree } from "@pierre/trees/react";
 import type {
   ContextMenuOpenContext as FileTreeContextMenuOpenContext,
@@ -27,6 +27,8 @@ import type { FileChangeIntent } from "@/lib/file-viewer-state";
 import type { TurnChangeSummary } from "@/lib/file-changes/types";
 import { useI18n } from "@/hooks/useI18n";
 import { useTheme } from "@/hooks/useTheme";
+import { preloadFileChangeDiffHighlighter } from "./FileChangeDiff";
+import { preloadFileViewer } from "./LazyFileViewer";
 
 export interface ChangedFileItem {
   /** Absolute path, as the API reported it. */
@@ -296,6 +298,14 @@ export function ChangedFilesTree({ cwd, items, intent, onOpenFile, onAtMention }
     else onOpenFile(found.path, getFileName(found.path), { modeHint: "diff" });
   };
 
+  // A pointer over the tree is the reader about to open one of its rows: the
+  // viewer's and the diff renderer's chunks start loading then, with the
+  // languages of the files the tree names (a few, for the same round).
+  const warmOpen = useCallback(() => {
+    void preloadFileViewer().catch(() => {});
+    void preloadFileChangeDiffHighlighter({ paths: items.slice(0, 8).map((item) => item.path) });
+  }, [items]);
+
   if (paths.length === 0) return null;
 
   return (
@@ -303,6 +313,8 @@ export function ChangedFilesTree({ cwd, items, intent, onOpenFile, onAtMention }
       className={`changed-files-tree is-${theme}`}
       model={model}
       style={{ ...HOST_STYLE, height: `${Math.min(items.length + 4, 18) * 24}px`, minHeight: 24 }}
+      onPointerEnter={warmOpen}
+      onTouchStart={warmOpen}
       renderContextMenu={(item, context) => {
         const found = byTreePath.get(item.path) ?? null;
         const absolute = found?.path ?? (item.kind === "directory" ? directoryPath(cwd, item.path) : item.path);

@@ -25,5 +25,9 @@ export function createE2EServerEnv(parentEnv, agentDir, mode) {
   delete env.__NEXT_PRIVATE_ORIGIN;
   delete env.__NEXT_PRIVATE_STANDALONE_CONFIG;
   delete env.PI_OFFLINE;
+  // A desktop app shell exports its own SDK locations: the server would then
+  // resolve the installed application's packages instead of this checkout's.
+  // The agent identity (AI_AGENT and friends) stays, as every other variable.
+  for (const key of ["PI_PACKAGE_DIR", "PI_SUBAGENTS_PI_CODING_AGENT_PACKAGE_ROOT", "JITI_ALIAS"]) delete env[key];
   return env;
 }

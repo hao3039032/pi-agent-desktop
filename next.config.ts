@@ -77,7 +77,10 @@ const nextConfig: NextConfig = {
   // next/image is only used for the static logo, so the /_next/image optimizer
   // (and its sharp/libheif attack surface, see GHSA-2xp9-vwfh-vxw4) is not needed.
   images: { unoptimized: true },
-  // `next dev` runs Turbopack and `npm run build` runs webpack.
+  // Application dev entry points use Webpack explicitly (the low-priority
+  // Turbopack chunk scheduler leaves the diff chain behind the page's SSE
+  // streams). `next dev --turbopack` remains a manual diagnostic only;
+  // production already uses Webpack.
   turbopack: {
     rules: {
       "**/mdast-util-gfm-autolink-literal/lib/index.js": { loaders: [gfmAutolinkEmailLoader] },
@@ -87,6 +90,19 @@ const nextConfig: NextConfig = {
     config.module.rules.push({
       test: /[\\/]mdast-util-gfm-autolink-literal[\\/]lib[\\/]index\.js$/,
       loader: gfmAutolinkEmailLoader,
+    });
+    // The diff library's own lazily loaded pieces (the Shiki engine, core,
+    // themes and language grammars) are fetched through dynamic imports the
+    // library makes internally, so no magic comment can reach them. Give
+    // those chunk loads a high fetch priority — the browser schedules a
+    // dynamically inserted script without one at its lowest priority, which
+    // parked every highlighter script for ~15 s while the page's event
+    // streams held the HTTP/1.1 connections (the review NetLog evidence).
+    // Scoped to the packages the diff/highlighter chain loads, not a global
+    // policy: every other dynamic import keeps its default priority.
+    config.module.rules.push({
+      include: /node_modules[\\/](?:@pierre[\\/]diffs|@pierre[\\/]highlights|@pierre[\\/]theming|shiki|@shikijs)[\\/]/,
+      parser: { dynamicImportFetchPriority: "high" },
     });
     return config;
   },
