@@ -2,28 +2,36 @@ import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { I18nProvider } from "../hooks/useI18n";
 import { FileViewer } from "../components/FileViewer";
-import { invalidateChangeDetailsForSession } from "../lib/file-changes/detail-cache";
+import { refreshSessionFileChanges } from "../lib/file-changes/client";
 import { parseDiffFromFile } from "@pierre/diffs";
 
 const scenario = new URLSearchParams(location.search).get("scenario") ?? "valid";
 let version = 1;
 let asks = 0;
 let resolveOld: ((body: unknown) => void) | undefined;
+let resolveRefresh: ((response: Response) => void) | undefined;
+let listAsks = 0;
 let setSessionState: (next: string) => void = () => {};
 interface CacheTestWindow extends Window {
   __asks: number;
+  __listAsks: number;
   __refresh: () => void;
+  __resolveRefresh: () => void;
   __resolveStale: () => void;
   __switch: () => void;
   __unmount: () => void;
 }
 const testWindow = window as unknown as CacheTestWindow;
 testWindow.__asks = 0;
+testWindow.__listAsks = 0;
 
 const detail = (stale = false) => {
-  const text = stale ? "stale-before-invalidation\n" : version === 1 ? "first\n" : "first\nsecond\n";
+  const rows = scenario.startsWith("refresh-") ? 399 + version : version;
+  const text = scenario.startsWith("refresh-")
+    ? Array.from({ length: rows }, (_, index) => `const first${index} = ${index};\n`).join("")
+    : stale ? "stale-before-invalidation\n" : version === 1 ? "first\n" : "first\nsecond\n";
   return {
-    path: "/repo/probe.ts", anchorEntryId: "u1", status: "added", added: stale ? 1 : version, removed: 0,
+    path: "/repo/probe.ts", anchorEntryId: "u1", status: "added", added: stale ? 1 : rows, removed: 0,
     flags: [], turnFlags: [], steps: [], source: "captured", afterText: text,
     fileDiff: parseDiffFromFile({ name: "probe.ts", contents: "" }, { name: "probe.ts", contents: text }),
   };
@@ -40,6 +48,9 @@ window.fetch = (async (input: RequestInfo | URL) => {
   if (String(url).includes("/file-changes/detail")) {
     asks += 1;
     testWindow.__asks = asks;
+    if (scenario.startsWith("refresh-") && version >= 2) {
+      return new Promise<Response>((resolve) => { resolveRefresh = resolve; });
+    }
     if (scenario === "not-found" && version === 1) {
       return jsonResponse({ code: "not-recorded", error: "No change recorded" }, 404);
     }
@@ -58,10 +69,23 @@ window.fetch = (async (input: RequestInfo | URL) => {
     }
     return jsonResponse(detail());
   }
+  if (url.endsWith("/file-changes")) {
+    testWindow.__listAsks = ++listAsks;
+    return jsonResponse({ sessionId: "parent-probe", turns: [] });
+  }
   return original(input);
 }) as typeof fetch;
 
-testWindow.__refresh = () => { version = 2; invalidateChangeDetailsForSession("parent-probe"); };
+// Exercise the production list-refresh → detail invalidation wiring, not a
+// direct call to the detail cache's invalidation helper.
+testWindow.__refresh = () => { version = 2; refreshSessionFileChanges("parent-probe"); };
+testWindow.__resolveRefresh = () => {
+  resolveRefresh?.(scenario === "refresh-failure"
+    ? jsonResponse({ error: "refresh failed" }, 500)
+    : scenario === "refresh-off-branch" || scenario === "refresh-not-recorded"
+      ? jsonResponse({ code: scenario === "refresh-off-branch" ? "unknown-leaf" : "not-recorded" }, 404)
+      : jsonResponse(detail()));
+};
 testWindow.__resolveStale = () => resolveOld?.({ ...detail(true), afterText: "stale-before-invalidation\n" });
 testWindow.__switch = () => setSessionState("new-session");
 

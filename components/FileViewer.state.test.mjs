@@ -43,7 +43,7 @@ test("the change detail subscribes to invalidation and distinguishes refresh fro
   const block = functionBlock("useTurnChangeDetail", "ChangeNotice");
   assert.match(block, /subscribeChangeDetailInvalidation\(intent\.sessionId/);
   assert.match(block, /if \(reason === "authorization"\)/);
-  assert.match(block, /load\(false\)/, "an ordinary refresh reloads the mounted question");
+  assert.match(block, /load\(false, true\)/, "an ordinary refresh reloads without unmounting the displayed answer");
   assert.match(block, /fetchChangeDetail\(intent, filePath, \{ force \}\)/, "an explicit retry bypasses a cached failure answer");
 });
 

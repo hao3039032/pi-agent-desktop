@@ -447,20 +447,28 @@ function useTurnChangeDetail(intent: FileChangeIntent | undefined, filePath: str
       setError(null);
       setLoading(false);
     };
-    const load = (force: boolean) => {
+    const load = (force: boolean, background = false) => {
       const cached = getCachedChangeDetail(intent, filePath);
       if (cached && !force) {
         applyAnswer(cached);
         return;
       }
-      setDetail(null);
-      setError(null);
-      setMissing(undefined);
-      setLoading(true);
+      // A list refresh asks the same historical question again. Keep the
+      // mounted renderer (and reading position) until its replacement arrives;
+      // a new question or explicit retry still starts with a loading state.
+      if (!background) {
+        setDetail(null);
+        setError(null);
+        setMissing(undefined);
+        setLoading(true);
+      }
       fetchChangeDetail(intent, filePath, { force }).then(
         (answer) => { if (!cancelled) applyAnswer(answer); },
         (cause: unknown) => {
           if (cancelled) return;
+          // A failed refresh must not keep showing the old body as current.
+          setDetail(null);
+          setMissing(undefined);
           setError((cause as { code?: unknown }).code === CHANGE_DETAIL_TIMEOUT
             ? tRef.current("fileChange.loadTimeout")
             : String(cause));
@@ -479,7 +487,7 @@ function useTurnChangeDetail(intent: FileChangeIntent | undefined, filePath: str
         setLoading(false);
         return;
       }
-      load(false);
+      load(false, true);
     });
     load(retryToken > 0);
     return () => { cancelled = true; unsubscribe(); };
