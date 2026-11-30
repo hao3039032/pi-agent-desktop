@@ -4,7 +4,7 @@
 
 - 当前仓库是 `hao3039032/pi-agent-desktop`，**直接上游是 https://github.com/abcwyc/pi-agent-desktop**（remote `abcwyc`）。`agegr/pi-web`（remote `piweb`）是上游的上游，不是本仓库默认 rebase 目标。
 - 用户说“rebase 上游 vX.Y.Z”时，默认指 **abcwyc 的 release tag**。禁止仅凭本地裸标签 `vX.Y.Z` 判断来源：两个仓库存在同名标签。必须先检查 `git remote -v` 和 `git ls-remote --tags abcwyc 'vX.Y.Z*'`，再用 `git fetch --no-tags abcwyc refs/tags/vX.Y.Z:refs/remotes/abcwyc/vX.Y.Z` 获取，使用 `abcwyc/vX.Y.Z^{commit}` 校验实际提交。
-- 本次直接上游基线：**abcwyc v0.8.7 = `13d3efad9151092b5f8019ef06e8d15887ac6f3b`**（前一基线 v0.8.5 = `967df692601bb566f3343b0ba0e510a4dbaf8c44`，v0.8.4 = `7f2b14c5b25d5334560b76f23cc9086fd7578f38`，v0.8.2 = `620aa1ae1afc947e342c3304c3d8a223d04f33e3`，v0.7.8 = `fc00e56d42fff380ede8628fb3a0915793258fa3`，v0.7.7 = `2ef9721a26391ede95255e7787158ab05ebd203b`，v0.7.6 = `67340ed4bf85a37ab20d2c0eccfe62af4cb1afbc`，v0.7.5 = `2909e09a7af13e74635ac5027d55afb4b180b4f1`）。同名标签在两个仓库都存在；本仓库实际 remote 是 `upstream`（url 指向 abcwyc），必须用 `upstream/vX.Y.Z^{commit}` 校验，不能用本地裸标签。v0.7.8、v0.8.2、v0.8.4、v0.8.5 与 v0.8.7 均使用 merge 整合，保留 LW 与直接上游的提交历史。
+- 本次直接上游基线：**abcwyc v0.8.8 = `2294e64865af642958cc1cd25650a430948d77e7`**（前一基线 v0.8.7 = `13d3efad9151092b5f8019ef06e8d15887ac6f3b`，v0.8.5 = `967df692601bb566f3343b0ba0e510a4dbaf8c44`，v0.8.4 = `7f2b14c5b25d5334560b76f23cc9086fd7578f38`，v0.8.2 = `620aa1ae1afc947e342c3304c3d8a223d04f33e3`，v0.7.8 = `fc00e56d42fff380ede8628fb3a0915793258fa3`，v0.7.7 = `2ef9721a26391ede95255e7787158ab05ebd203b`，v0.7.6 = `67340ed4bf85a37ab20d2c0eccfe62af4cb1afbc`，v0.7.5 = `2909e09a7af13e74635ac5027d55afb4b180b4f1`）。同名标签在两个仓库都存在；本仓库实际 remote 是 `upstream`（url 指向 abcwyc），必须用 `upstream/vX.Y.Z^{commit}` 校验，不能用本地裸标签。v0.7.8、v0.8.2、v0.8.4、v0.8.5、v0.8.7 与 v0.8.8 均使用 merge 整合，保留 LW 与直接上游的提交历史。
 - 压缩提交只整理直接上游基线之后的 **LW 自有提交**；不得压缩、重写或重新归类 abcwyc 的桌面历史。先检查 merge-base、双方独有提交和变更范围；若范围突然变成数百个提交，停止并核对上游。
 - 重写前保留 backup 分支；压缩后比对完整 Git tree，确保代码不变；rebase 后核验目标祖先关系并做行为回归。不得把 abort/回滚称为完成，不得在未授权时 force-push。
 - 以下继承文档中的“fork/pi-web baseline”多指 **abcwyc 相对 pi-web 的维护边界**（例如 `scripts/fork-ownership.json`、CSS hash 基线）；不能据此决定 LW 的 rebase 范围。保留这些检查，但将直接上游整合与祖先项目的漂移统计分开。
@@ -124,6 +124,7 @@ app/api/
   models-config/route.ts          GET/PUT — read/write ~/.pi/agent/models.json
   models-config/catalog/route.ts  GET models.dev pricing presets
   models-config/discover/route.ts POST fetch a configured provider's upstream model list
+  models-config/builtin-match/route.ts GET ?baseUrl=&modelId= built-in providers at that endpoint + pi's settings for the model
   models-config/test/route.ts     POST test a configured model/provider
   plugins/route.ts                GET/POST package plugin management
   skills/route.ts                 GET/PATCH loaded skills and disable-model-invocation

@@ -74,7 +74,7 @@ import type { McpHost } from "./mcp-host";
 import type { DebugMcpHost, DebugSessionLifecycle, DebugWrapperSnapshot } from "./debug-types";
 import { mcpPromptPreparation, type McpCommandCandidate } from "./mcp-command";
 import { isNestedToolExecutionEvent } from "./agent-event-wire";
-import { anyTranscriptNoticeEnabled, collectLiveAssistantNotices, filterTranscriptNotices, readTranscriptNoticeSettings, withSessionPrices } from "./transcript-notices-server";
+import { anyNoticeShown, collectLiveAssistantNotices, filterTranscriptNotices, readNoticeSettings, withSessionPrices } from "./transcript-notices-server";
 import {
   appendClearedSessionToolSelection,
   appendSessionToolSelection,
@@ -378,6 +378,7 @@ export async function generateSessionTitleForWrapper(inner: AgentSessionLike): P
   return generateSessionTitleFromTranscript({
     messages: titleMessagesFromEntries(inner.sessionManager.getEntries() as readonly unknown[]),
     model: resolved,
+    thinkingLevel: inner.agent.state?.thinkingLevel as ThinkingLevel | undefined,
     streamSimple: (target, context, options) => services.modelRuntime.streamSimple(target, context, options),
   });
 }
@@ -941,18 +942,17 @@ export class AgentSessionWrapper {
   }
 
   /**
-   * An assistant `message_end` with the notices pi's TUI shows for the
-   * transcript notices it has on (#1265; one `notices.*` key per kind since
-   * pi 1.6.1), as `transcriptNotices` beside the message. The message itself
-   * is left alone: pi writes that object to the file.
+   * An assistant `message_end` with the notices pi's TUI shows under
+   * its `notices.*` settings (#1265), as `transcriptNotices` beside the message.
+   * The message itself is left alone: pi writes that object to the file.
    */
   private withTranscriptNotices(event: AgentEvent): AgentEvent {
     const message = event.message as { role?: unknown } | undefined;
     if (this.listeners.size === 0 || message?.role !== "assistant") return event;
     try {
       const manager = this.inner.sessionManager;
-      const settings = readTranscriptNoticeSettings(manager.getCwd());
-      if (!anyTranscriptNoticeEnabled(settings)) return event;
+      const settings = readNoticeSettings(manager.getCwd());
+      if (!anyNoticeShown(settings)) return event;
       const entries = manager.getEntries() as unknown as SessionEntry[];
       const notices = filterTranscriptNotices(collectLiveAssistantNotices(
         entries,

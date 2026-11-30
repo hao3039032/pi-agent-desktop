@@ -35,6 +35,17 @@ const handleAgentEvent = new Script(ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
 ).outputText);
 
+function findFunction(node, name) {
+  if (ts.isFunctionDeclaration(node) && node.name?.getText(source) === name) return node;
+  return ts.forEachChild(node, (child) => findFunction(child, name));
+}
+// agent_start / agent_settled report the finished run's size through the real
+// takeRunStats(runStatsRef, aborted) (upstream's star prompt counts tool calls).
+const takeRunStats = new Script(`${ts.transpileModule(
+  findFunction(source, "takeRunStats").getText(source),
+  { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+).outputText}\ntakeRunStats;`).runInNewContext({ Date });
+
 /** Drive handleAgentEvent over recorded refs and stage transitions. */
 function harness({ sdkAgentActive = false, promptPending = true } = {}) {
   const calls = { settledStages: 0, agentEnd: 0, streamClosed: 0, graceCancelled: 0, loads: [] };
@@ -48,6 +59,8 @@ function harness({ sdkAgentActive = false, promptPending = true } = {}) {
     promptRunIdRef: { current: 1 },
     optimisticUserMessageKeyRef: { current: null },
     sessionGenerationRef: { current: 0 },
+    runStatsRef: { current: null },
+    takeRunStats,
   };
   const handler = handleAgentEvent.runInNewContext({
     ...refs,

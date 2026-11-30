@@ -48,6 +48,8 @@ export const APP_PREF_KEYS = {
   /** The update download route id the shell compiled in ("auto", "direct",
    *  or "mirror:<host>"); absent means automatic. */
   updateDownloadSource: "pi-web:update-download-source",
+  /** First-seen time and outcome of the one-time "star us on GitHub" prompt. */
+  starPrompt: "pi-web:star-prompt",
   closeQuits: "pi-desktop-close-quits",
   notifyOnComplete: "pi-desktop-notify-on-complete",
   chatDrafts: "pi-chat-drafts-v1",
@@ -60,6 +62,8 @@ export const APP_PREF_KEYS = {
    *  ("send after completion") instead of steering the current run. Absent or
    *  "false" is the steer default; existing users are never migrated. */
   queueWhileRunning: "pi-web:queue-while-running",
+  /** Thinking in a turn's working steps: "show", or hidden (anything else). */
+  processThinking: "pi-web:process-thinking",
   /** Tasks page layout: "calendar" or the list (anything else). */
   tasksMode: "pi-web:tasks-mode",
   /** Tasks calendar range: "week" or "month". */

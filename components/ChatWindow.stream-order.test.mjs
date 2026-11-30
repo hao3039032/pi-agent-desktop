@@ -15,7 +15,12 @@ const helpers = source.slice(source.indexOf("function hasFinalAssistantAnswer(")
 const loopStart = source.indexOf("const rendered: ReactNode[] = [];");
 const loopEnd = source.indexOf("const { startIndex } = getVisibleRenderWindow(", loopStart);
 assert.ok(loopStart >= 0 && loopEnd > loopStart, "render loop boundaries must exist");
-const loop = source.slice(loopStart, loopEnd);
+// The loop folds runs of tool-only steps through pushToolSteps / turnItems,
+// defined just above it (lib/tool-step-groups.ts supplies the grouping itself).
+const stepHelpers = source.indexOf("const pushToolSteps = ");
+assert.ok(stepHelpers >= 0 && stepHelpers < loopStart, "tool-step helpers must precede the loop");
+const loop = source.slice(stepHelpers, loopEnd);
+const toolSteps = await jiti.import("../lib/tool-step-groups.ts");
 assert.ok(loop.includes("idx = endIdx"));
 const compiled = ts.transpile(helpers + loop + "\nreturn rendered;", {
   target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React,
@@ -47,6 +52,7 @@ function render(messages) {
     customGeneratedImage: () => false, pendingSearchScroll: null, searchBlock: null,
     visibleRefIndexByMessage: new Map(), messageRefs: { current: [] },
     TurnImageOwner: "TurnImageOwner", ProcessDetailsGroup: "ProcessDetailsGroup",
+    ToolStepGroup: "ToolStepGroup", TurnResultImages: "TurnResultImages", ...toolSteps,
     TurnImageTargetContext: { Provider: "ImageContext" }, MessageView: "MessageView",
     getTurnWrittenFiles: () => [], turnChangesByAnchor: new Map(), messageCwd: "/sandbox", t: (s) => s,
     hasStreamingContent: true, modelNames: {}, openFile: () => {}, onOpenSession: () => {},

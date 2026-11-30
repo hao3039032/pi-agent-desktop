@@ -37,6 +37,7 @@ function harness() {
     composerDraftKey: 'A', editEntryId: null, chatWorkspace: false,
     isNew: false, session: { id: 'A' }, newSessionCwd: null, newSessionModel: null,
     promptRunIdRef: ref(0), rpcPromptPendingRef: ref(false), optimisticUserMessageKeyRef: ref(null), pendingScrollToUserRef: ref(false),
+    runStatsRef: ref(null),
     cancelEventStreamGrace() {}, setMessages() {}, userMessageKey: () => 'key', setAgentRunning() {}, setAgentPhase() {}, dispatch() {}, setPromptAnchorActive() {},
     restoreSubmission: (...args) => restored.push(args), addNotice: n => notices.push(n),
     ensureEventsConnected: async () => {}, sendAgentCommand: async (sid, body) => { sent.push({ sid, body }); },

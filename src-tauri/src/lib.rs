@@ -23,6 +23,22 @@ mod shell;
 mod update_install;
 mod update_proxy;
 
+// The Windows resources (icon and application manifest) for this crate's test
+// harness only.
+//
+// tauri-build embeds them through `cargo:rustc-link-arg-bins`, which reaches
+// the app's binary but not the lib's test harness. A test that builds a Tauri
+// app, the mock runtime included, links the Common Controls v6 APIs the menu
+// and dialog code call (`TaskDialogIndirect`), and a harness without the
+// manifest loads comctl32 5.82, which does not export them: it dies at load
+// with STATUS_ENTRYPOINT_NOT_FOUND before a single test runs (the Windows leg
+// of the v0.8.708 release). Linking the same resource object into the harness
+// carries the manifest; the binary keeps its own copy from tauri-build, and
+// `cfg(test)` keeps every other target free of a second one.
+#[cfg(all(test, target_os = "windows"))]
+#[link(name = "resource", kind = "static")]
+extern "C" {}
+
 use logging::{desktop_log, install_panic_hook, mark_process_start, since_process_start_ms};
 use native_prefs::{
     clear_app_cache, get_lan_access, reconcile_webview_cache_for_version, set_lan_access,

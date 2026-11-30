@@ -11,6 +11,10 @@ import { build } from "esbuild";
 // built-in, no server module, and @pierre only in lazily loaded chunks.
 
 const SERVER_MODULES = /lib\/file-changes\/(net-change|legacy|store|session-source|turn-changes|capture|writer|contract|manifest|delete-hook)\.|lib\/rpc-manager|lib\/session-reader|lib\/session-source|lib\/agent-dir/;
+// The one pi package the message path may hold: pi-ai's partial-JSON parser
+// for a tool call's streamed input (upstream #1324 / #1396). It imports only
+// `partial-json`, nothing of the SDK, Node or the server.
+const BROWSER_SAFE_PI = ["node_modules/@earendil-works/pi-ai/dist/utils/json-parse.js"];
 
 async function compile(entry) {
   const result = await build({
@@ -37,8 +41,12 @@ test("MessageView compiles for the browser with no Node built-in and no server m
   const { entry, all } = await compile("components/MessageView.tsx");
   const builtins = entry.imports.filter((imp) => imp.path.startsWith("node:") || imp.path === "path" || imp.path === "fs" || imp.path === "os");
   assert.deepEqual(builtins.map((imp) => imp.path), [], "the entry chunk imports no Node built-in");
-  const server = all.filter((input) => /node_modules\/@earendil-works/.test(input) || SERVER_MODULES.test(input));
+  const server = all.filter((input) => (/node_modules\/@earendil-works/.test(input) && !BROWSER_SAFE_PI.includes(input)) || SERVER_MODULES.test(input));
   assert.deepEqual(server, [], "no pi SDK or server-side file-changes module in any chunk");
+  for (const allowed of BROWSER_SAFE_PI) {
+    const source = await readFile(new URL(`../${allowed}`, import.meta.url), "utf8");
+    assert.deepEqual([...source.matchAll(/^import .*? from "([^"]+)"/gm)].map((match) => match[1]), ["partial-json"], `${allowed} stays a pure parser`);
+  }
 });
 
 test("the diff library stays out of the message path and in lazily loaded chunks", async () => {

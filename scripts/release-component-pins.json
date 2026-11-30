@@ -5,6 +5,6 @@
   },
   "pi-web": {
     "version": "0.15.0",
-    "reason": "Merged abcwyc v0.8.5 (967df692), which still ships pi-web 0.15.0 (upstream pi-web 0.16.0 is not merged there yet); LW adaptations are documented in docs/merge-history.md."
+    "reason": "Desktop 0.8.8 (merged 2294e648) still ships pi-web 0.15.0; upstream 0.16.0–0.20.0 will be merged separately after their UI changes are reviewed item by item. LW adaptations are documented in docs/merge-history.md."
   }
 }

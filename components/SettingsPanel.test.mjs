@@ -180,14 +180,18 @@ test("groups chat display controls together without row backgrounds", () => {
 
   assert.doesNotMatch(appearanceSource, /settings-chat-content/);
   assert.match(chatSection, /className="settings-chat-options"/);
-  // The fork's diffViewMode choice rides in the same group after the merged
-  // send-mode radio (thinking, width, font, quote, completion sound, send
-  // mode, queue-while-running, diff view). The sound switch moved here from
-  // the composer row.
-  assert.equal((chatSection.match(/className="settings-chat-option(?: |")/g) ?? []).length, 8);
+  // The fork's diffViewMode and queue-while-running choices ride in the same
+  // group after the merged send-mode radio (thinking, width, font, quote,
+  // completion sound, send mode, queue-while-running, diff view), and upstream's
+  // thinking-in-working-steps choice after the diff view. The sound switch moved
+  // here from the composer row.
+  assert.equal((chatSection.match(/className="settings-chat-option(?: |")/g) ?? []).length, 9);
   assert.equal((chatSection.match(/<ConfigSwitch/g) ?? []).length, 4);
   for (const key of ["thinkingExpandedDefault", "chatContentWidth", "chatContentFontSize", "quoteSelection", "completionSound", "enterSendMode", "enterSendModeEnter", "enterSendModeCtrlEnter", "queueWhileRunning", "queueWhileRunningHint"]) {
     assert.match(chatSection, new RegExp(`t\\("settings\\.${key}"\\)`));
+  }
+  for (const key of ["processThinking", "processThinkingHint", "processThinkingShow", "processThinkingHide"]) {
+    assert.match(chatSection, new RegExp(`t\\("appSettings\\.${key}"\\)`));
   }
   assert.doesNotMatch(panelSource, /ThinkingIcon|settings-thinking-/);
   const chatOptionStyles = cssSource.match(/\.settings-chat-option \{[\s\S]*?\}/)?.[0] ?? "";
