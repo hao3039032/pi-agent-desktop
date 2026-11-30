@@ -7,6 +7,8 @@ import { notifyServiceConfigSaved } from '../lib/distro/service-config-events';
 
 // The real "Version & Updates" card against a stubbed native shell. Nothing
 // here can install anything: the stub answers the check and records the calls.
+const mode = new URLSearchParams(location.search).get('mode');
+const fallbackMode = mode === 'browser' || mode === 'no-key';
 const state = {
   sources: [
     { id: 'auto', kind: 'auto', available: true },
@@ -29,6 +31,7 @@ const state = {
 
 window.__updateSourcesFixture = state;
 window.__notifyServiceSaved = () => notifyServiceConfigSaved();
+if (mode === 'no-key') state.sources = [];
 
 const realFetch = window.fetch.bind(window);
 window.fetch = async (input, init) => {
@@ -43,6 +46,15 @@ window.fetch = async (input, init) => {
   // The card must not read the server's release metadata in the packaged app:
   // answering a stale-looking payload is what would expose a regression.
   if (url.startsWith('/api/updates')) {
+    if (fallbackMode) {
+      // Hold the real component in its loading state until the test supplies
+      // either a successful release, an upstream-check error, or HTTP failure.
+      return new Promise((resolve) => {
+        window.__settleFallback = (status, body) => resolve(new Response(JSON.stringify(body), {
+          status, headers: { 'content-type': 'application/json' },
+        }));
+      });
+    }
     return new Response(JSON.stringify({
       components: [{
         project: 'pi-agent-desktop',
@@ -59,7 +71,7 @@ window.fetch = async (input, init) => {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-window.__TAURI_INTERNALS__ = {
+if (mode !== 'browser') window.__TAURI_INTERNALS__ = {
   invoke: async (command, args) => {
     state.calls.push({ command, args });
     if (command === 'get_desktop_api_token') return 't'.repeat(48);

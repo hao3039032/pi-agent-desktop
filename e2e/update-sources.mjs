@@ -249,6 +249,50 @@ try {
     }
   }
 
+  // Regression: the v0.8.8 merge dropped setLoading(false) on the fallback
+  // success path. Run the real component, not a source-string assertion.
+  for (const mode of ['browser', 'no-key']) {
+    for (const outcome of ['available', 'check-error', 'http-error']) {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      await page.addInitScript(() => localStorage.setItem('pi-locale', 'zh-CN'));
+      await page.goto(`${url}/?mode=${mode}`);
+      await page.waitForFunction(() => typeof window.__settleFallback === 'function');
+      await page.getByText('正在检查 GitHub 发布…', { exact: true }).waitFor();
+      assert.equal(await routeSelect(page).count(), 0);
+      await page.evaluate((result) => {
+        const component = {
+          project: 'pi-agent-desktop', currentVersion: '0.8.8', latestVersion: '9.9.9',
+          releaseStatus: 'available', updateAvailable: true,
+          releaseUrl: 'https://github.com/hao3039032/pi-agent-desktop/releases/tag/v9.9.9',
+          ...(result === 'check-error' ? { releaseStatus: 'error', latestVersion: null, releaseUrl: null, updateAvailable: false } : {}),
+        };
+        window.__settleFallback(result === 'http-error' ? 503 : 200, {
+          components: [component],
+          ...(result === 'check-error' ? { errors: [{ project: 'pi-agent-desktop', message: 'fixture upstream unavailable' }] } : {}),
+        });
+      }, outcome);
+      const latest = page.locator('.settings-update-row', { hasText: '最新版本' }).locator('dd');
+      if (outcome === 'available') {
+        await latest.getByRole('link', { name: /v9\.9\.9/ }).waitFor();
+        await page.getByText('检测到新版本。', { exact: true }).waitFor();
+        assert.match(await latest.locator('a').getAttribute('href'), /\/tag\/v9\.9\.9$/);
+      } else {
+        await page.locator('.settings-update-status').filter({ hasText: '无法检查 GitHub 发布。' }).waitFor();
+        assert.match(await latest.textContent(), /无法检查 GitHub 发布。/);
+        assert.doesNotMatch(await latest.textContent(), /v9\.9\.9/);
+        assert.equal(await page.locator('.settings-update-badge').count(), 0, 'failed checks must not advertise an upgrade');
+      }
+      assert.equal(await page.getByText('正在检查 GitHub 发布…', { exact: true }).count(), 0);
+      assert.equal(await page.getByRole('button', { name: '更新', exact: true }).count(), 0);
+      assert.equal(await page.evaluate(() => window.__updateSourcesFixture.calls.some((call) => call.command === 'check_available_update')), false);
+      assert.deepEqual(errors, []);
+      results.push({ mode, outcome });
+      await page.close();
+    }
+  }
+
   // The two palettes have to be different, measurably: the previous version of
   // this script took two identical light screenshots while claiming both themes.
   for (const width of [1280, 390]) {
@@ -275,7 +319,7 @@ try {
   }
 
   await writeFile(`${outDir}/update-sources.json`, `${JSON.stringify({ results, palettes }, null, 2)}\n`);
-  console.log('PASS: update sources — real dark/light palettes (data-theme, .dark, distinct computed colours), LW label, native-only version/verdict, check per route, stale answer dropped, service-save invalidation, unavailable LW disabled with its reason and no shell call, credentials wording, retry; card and open app-menu screenshots for both themes at 1280/390.');
+  console.log('PASS: update sources — browser/no-key fallback success, upstream error and HTTP error settle loading; real dark/light palettes (data-theme, .dark, distinct computed colours), LW label, native-only version/verdict, check per route, stale answer dropped, service-save invalidation, unavailable LW disabled with its reason and no shell call, credentials wording, retry; card and open app-menu screenshots for both themes at 1280/390.');
 } finally {
   await browser.close();
   await new Promise((resolve) => server.close(resolve));

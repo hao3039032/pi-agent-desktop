@@ -22,6 +22,11 @@ for development.
 
 Coverage:
 
+- `node e2e/update-sources.mjs` (included in `test:e2e`) exercises the real update
+  card with a stubbed native shell: route selection, stale checks, unavailable
+  LW configuration, and browser/no-updater-key fallback loading → success/error.
+  It uses a local esbuild fixture server, never installs or downloads an update.
+
 - `node e2e/terminal-settings.mjs` checks the General terminal picker with Windows
   and macOS lists, light/dark, English/Chinese, narrow layouts, keyboard navigation,
   persistence, unavailable shells and load/save errors. No PTY starts on selection.

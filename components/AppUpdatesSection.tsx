@@ -167,22 +167,26 @@ export function AppUpdatesSection({ onBusyChange }: Props) {
   useEffect(() => {
     if (!fallbackInfo) return;
     const controller = new AbortController();
+    setLoading(true);
+    setLoadError(null);
     fetch("/api/updates?refresh=1", { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return response.json() as Promise<AppUpdatesResponse>;
       })
       .then((data) => {
+        if (controller.signal.aborted) return;
         setComponents(Array.isArray(data.components) ? data.components : []);
-        // The route still answers from its cache when GitHub fails; saying
-        // "up to date" from that cache hid a newer release (#257).
+        // An HTTP 200 may still report a failed upstream check (#257).
         const failed = data.errors?.some((entry) => entry.project === "pi-agent-desktop");
         setLoadError(failed ? "checkFailed" : null);
       })
       .catch((error) => {
-        if (error instanceof DOMException && error.name === "AbortError") return;
+        if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
         setLoadError("checkFailed");
-        setLoading(false);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
   }, [fallbackInfo]);
