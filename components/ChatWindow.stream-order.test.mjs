@@ -32,11 +32,11 @@ const user = { role: "user", content: "request" };
 const notice = (customType = "subagent-notify") => ({ role: "custom", customType, display: false, content: "worker completed" });
 const live = tool("NEW-live-tool");
 
-function render(messages) {
+function render(messages, overrides = {}) {
   const keys = messages.map((_, i) => `entry-${i}`);
   const R = { createElement: (type, props, ...children) => type === "MessageView"
     ? { kind: "live", key: props.key, message: props.message }
-    : { type, key: props?.key, children } };
+    : { type, key: props?.key, props, children } };
   const env = {
     React: R, messages, messageKeys: keys, entryIds: keys,
     streamState: { isStreaming: true, streamingMessage: live }, agentRunning: true,
@@ -47,7 +47,7 @@ function render(messages) {
       return { ...split, answerMessage: split.answerBlocks.length ? { ...message, content: split.answerBlocks } : null,
         processMessage: { ...message, content: split.processBlocks } };
     },
-    renderMessage: (idx, options = {}) => ({ kind: "history", idx, key: keys[idx], message: options.messageOverride ?? messages[idx] }),
+    renderMessage: (idx, options = {}) => ({ kind: "history", idx, key: options.keyPrefix ? `${options.keyPrefix}-${keys[idx]}` : keys[idx], options, message: options.messageOverride ?? messages[idx] }),
     messageKeySessionId: "test-session", collectTurnResultImages: () => [], toolResultsMap: new Map(),
     customGeneratedImage: () => false, pendingSearchScroll: null, searchBlock: null,
     visibleRefIndexByMessage: new Map(), messageRefs: { current: [] },
@@ -56,6 +56,8 @@ function render(messages) {
     TurnImageTargetContext: { Provider: "ImageContext" }, MessageView: "MessageView",
     getTurnWrittenFiles: () => [], turnChangesByAnchor: new Map(), messageCwd: "/sandbox", t: (s) => s,
     hasStreamingContent: true, modelNames: {}, openFile: () => {}, onOpenSession: () => {},
+    sessionChanges: null,
+    ...overrides,
   };
   return new Function(...Object.keys(env), compiled)(...Object.values(env));
 }
@@ -84,6 +86,54 @@ test("multiple package wakes form separate turns; stable history keys survive de
   assert.deepEqual(first.filter((n) => n.kind === "history").map((n) => n.key), second.filter((n) => n.kind === "history").map((n) => n.key));
   assert.equal(second.at(-1).kind, "live");
 });
+for (const running of [true, false]) {
+  for (const captured of [true, false]) {
+    test(`${running ? "running" : "finished"} tool-only turn keeps one ${captured ? "captured delete" : "written-file"} card`, () => {
+      const step = { role: "assistant", content: [{ type: "toolCall", toolCallId: "write-1", toolName: "write", input: { path: "a.txt", content: "hello" } }] };
+      const messages = [user, step, result("write-1")];
+      const files = captured ? [] : [{ filePath: "/sandbox/a.txt" }];
+      const changes = [{ path: "gone.txt", source: "legacy", status: "deleted" }];
+      const nodes = flatten(render(messages, {
+        agentRunning: running,
+        streamState: { isStreaming: running, streamingMessage: running ? live : null },
+        getTurnWrittenFiles: () => files,
+        turnChangesByAnchor: new Map(captured ? [["entry-0", { changes }]] : []),
+        sessionChanges: { list: { store: { prunedAt: 1 } } },
+      }));
+      const cards = nodes.filter((node) => node.options?.changesOnly);
+      assert.equal(cards.length, 1, "the flat live branch must not bypass the turn card");
+      assert.deepEqual(cards[0].options.writtenFiles, files);
+      assert.deepEqual(cards[0].options.turnChanges, captured ? changes : undefined);
+      assert.equal(cards[0].options.turnAnchorEntryId, "entry-0");
+      assert.equal(cards[0].options.turnLeafId, "entry-2");
+      assert.equal(cards[0].options.turnHistoryNote, captured ? "fileChange.historyPruned" : undefined);
+      if (running) {
+        assert.equal(nodes.at(-1).kind, "live", "stream remains newer than the card");
+        assert.notEqual(cards[0].key, nodes.find((node) => node.idx === 1 && !node.options.changesOnly).key);
+        assert.equal(cards[0].options.attachRef, false, "the separate card must not replace the step's ref");
+      }
+    });
+  }
+}
+
+test("a live turn with no changes does not invent a card", () => {
+  assert.equal(flatten(render([user, tool("read"), result("read")])).filter((node) => node.options?.changesOnly).length, 0);
+});
+
+test("flat live steps and the stream share an external image gallery", () => {
+  const images = [{ key: "generated", image: { type: "image", data: "AA==", mimeType: "image/png" } }];
+  const tree = render([user, tool("read"), result("read")], { collectTurnResultImages: () => images });
+  const gallery = tree.find((node) => node.type === "TurnResultImages");
+  assert.ok(gallery, "gallery is outside all folded steps");
+  assert.deepEqual(gallery.props.images, images);
+  const contexts = tree.filter((node) => node.type === "ImageContext");
+  assert.ok(contexts.length >= 3);
+  assert.ok(contexts.every((node) => node.props.value === gallery.props.id));
+  assert.equal(flatten([contexts.at(-1)])[0].kind, "live");
+  assert.ok(tree.indexOf(gallery) > tree.indexOf(contexts[0]), "gallery follows completed steps");
+  assert.ok(tree.indexOf(gallery) < tree.indexOf(contexts.at(-1)), "stream remains last");
+});
+
 for (const customType of ["subagent-notify", "subagent-notification", "pi-web:subagent-notification"]) {
   test(`whole-turn pagination stops at ${customType}, including display:false`, () => {
     const entries = [

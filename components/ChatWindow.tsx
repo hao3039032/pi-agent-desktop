@@ -1818,6 +1818,21 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                 const isLiveTail = (agentRunning || streamState.isStreaming) && endIdx === messages.length && userIdx === lastAnchorIdx;
                 const streamingMessage = isLiveTail && streamState.isStreaming ? streamState.streamingMessage : null;
                 const finalAssistantIdx = findFinalAssistantIndex(messages, userIdx, endIdx);
+                const finalAssistant = finalAssistantIdx >= 0 ? messages[finalAssistantIdx] as AssistantMessage : null;
+
+                // Each tool call is stored as its own assistant entry, so the
+                // final answer alone carries no record of what the turn wrote.
+                // Gather the turn's assistant blocks and derive the file list
+                // from the write/edit calls among them.
+                const writtenFiles = finalAssistant ? getTurnWrittenFiles(finalAssistant, messages.slice(userIdx + 1, finalAssistantIdx + 1), toolResultsMap, messageCwd) : [];
+                const turnAnchorEntryId = hasAnchor ? entryIds[userIdx] : undefined;
+                const turnLeafId = entryIds.at(-1) ?? null;
+                const turnChangeList = finalAssistant && turnAnchorEntryId ? turnChangesByAnchor.get(turnAnchorEntryId) : undefined;
+                // A turn shown from the transcript alone while the store pruned history: say so, never "no changes".
+                const turnHistoryNote = turnChangeList?.changes.every((change) => change.source === "legacy") && sessionChanges?.list?.store?.prunedAt
+                  ? t("fileChange.historyPruned")
+                  : undefined;
+
 
                 // A step's result images belong to the turn's gallery, not to the step
                 // (the gallery stays outside the folded process): every view of this
@@ -1841,6 +1856,20 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                     node: () => inTurnImages(`tail-${messageKeys[item.idx] ?? item.idx}`, item.node()),
                   })), isLiveTail);
                   if (turnImages.length > 0) rendered.push(<TurnResultImages key={turnImageId} id={turnImageId} images={turnImages} />);
+                  // The flat live branch still owns one turn summary. Tool results
+                  // can already name written files before the final answer arrives.
+                  if (finalAssistant && (writtenFiles.length > 0 || (turnChangeList?.changes.length ?? 0) > 0)) {
+                    rendered.push(renderMessage(finalAssistantIdx, {
+                      keyPrefix: "live-changes",
+                      attachRef: false,
+                      changesOnly: true,
+                      writtenFiles,
+                      turnChanges: turnChangeList?.changes,
+                      turnAnchorEntryId,
+                      turnLeafId,
+                      turnHistoryNote,
+                    }));
+                  }
                   // The last textual answer can precede completed tool messages or an
                   // extension notification. The live message is newer than ALL of those
                   // entries, not merely newer than that answer.
@@ -1855,7 +1884,6 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
 
                 if (hasAnchor) rendered.push(renderMessage(userIdx));
 
-                const finalAssistant = finalAssistantIdx >= 0 ? messages[finalAssistantIdx] as AssistantMessage : null;
                 const { answerMessage: finalAnswerMessage, processMessage: finalProcessMessage } = finalAssistant
                   ? getFinalSplit(finalAssistant)
                   : { answerMessage: null, processMessage: null };
@@ -1910,19 +1938,6 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                     </div>,
                   );
                 }
-
-                // Each tool call is stored as its own assistant entry, so the
-                // final answer alone carries no record of what the turn wrote.
-                // Gather the turn's assistant blocks and derive the file list
-                // from the write/edit calls among them.
-                const writtenFiles = finalAssistant ? getTurnWrittenFiles(finalAssistant, messages.slice(userIdx + 1, finalAssistantIdx + 1), toolResultsMap, messageCwd) : [];
-                const turnAnchorEntryId = hasAnchor ? entryIds[userIdx] : undefined;
-                const turnLeafId = entryIds.at(-1) ?? null;
-                const turnChangeList = finalAssistant && turnAnchorEntryId ? turnChangesByAnchor.get(turnAnchorEntryId) : undefined;
-                // A turn shown from the transcript alone while the store pruned history: say so, never "no changes".
-                const turnHistoryNote = turnChangeList?.changes.every((change) => change.source === "legacy") && sessionChanges?.list?.store?.prunedAt
-                  ? t("fileChange.historyPruned")
-                  : undefined;
 
                 if (finalAnswerMessage && finalAssistant) {
                   rendered.push(renderMessage(finalAssistantIdx, {
