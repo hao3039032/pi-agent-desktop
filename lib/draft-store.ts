@@ -45,29 +45,14 @@ export interface ParkedNewSessionDraft {
   draft: ChatDraft;
 }
 
-let hydrated = false;
-let persistTimer: ReturnType<typeof setTimeout> | null = null;
+const STORAGE_PREFIX = "pi-chat-draft-v2:";
 /** Keys with local changes not yet written to storage. A `storage` event
- *  (another window's write) must never overwrite or delete these: this
- *  window's user-visible state is newer than anything on disk for them. */
-const dirtyKeys = new Set<string>();
-
-/** Parse one entry of the persisted draft map. Shared by hydration and the
- *  cross-window `storage` listener so both read the exact same shape (and the
- *  same image-size cap). Returns null for malformed or empty entries. */
-function readPersistedDraft(value: unknown): ChatDraft | null {
-  if (!value || typeof value !== "object") return null;
-  const draft = value as ChatDraft;
-  if (typeof draft.value !== "string" || !Array.isArray(draft.images)) return null;
-  if (isEmptyDraft(draft)) return null;
-  return {
-    value: draft.value,
-    images: draft.images
-      .filter((image) => image && typeof image.data === "string" && typeof image.mimeType === "string")
-      .filter(imagePersistable)
-      .map((image) => ({ data: image.data, mimeType: image.mimeType })),
-  };
-}
+ *  (another window's write or delete) must never overwrite or drop these:
+ *  this window's user-visible state is newer than anything in storage for
+ *  them. A pending key absent from `drafts` is a delete not yet written. */
+const pending = new Set<string>();
+let migrated = false;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
 function cloneDraft(draft: ChatDraft): ChatDraft {
   return {
@@ -83,7 +68,29 @@ function isEmptyDraft(draft: ChatDraft): boolean {
 
 function imagePersistable(image: ChatDraftImage): boolean {
   // base64 length ≈ 4/3 of bytes; keep a conservative cap so localStorage stays usable.
-  return image.data.length * 0.75 <= MAX_PERSISTED_IMAGE_BYTES;
+  return typeof image?.data === "string" && typeof image.mimeType === "string" && image.data.length * 0.75 <= MAX_PERSISTED_IMAGE_BYTES;
+}
+
+function storedFields(draft: ChatDraft): ChatDraft {
+  return { value: draft.value, images: draft.images.filter(imagePersistable) };
+}
+
+/** Parse one stored entry. Shared by the lazy read in `getDraft()`, the
+ *  sidebar's parked listing and the cross-window `storage` listener, so all
+ *  three read the exact same shape (and the same image-size cap). Returns
+ *  null for malformed entries — arrays and primitives included — and for
+ *  empty ones. */
+function readStoredDraft(value: unknown): ChatDraft | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const draft = value as ChatDraft;
+  if (typeof draft.value !== "string" || !Array.isArray(draft.images)) return null;
+  if (isEmptyDraft(draft)) return null;
+  return storedFields({
+    value: draft.value,
+    images: draft.images
+      .filter((image) => image && typeof image.data === "string" && typeof image.mimeType === "string")
+      .map((image) => ({ data: image.data, mimeType: image.mimeType })),
+  });
 }
 
 /** True when the draft carries data storage cannot represent (attached
@@ -94,9 +101,9 @@ function hasMemoryOnlyData(draft: ChatDraft): boolean {
   return Boolean(draft.files?.length) || draft.images.some((image) => !imagePersistable(image));
 }
 
-/** Compare a local draft against a remote snapshot entry using exactly what
- *  storage can represent: the projection both windows persist. Comparing the
- *  raw local images would flag every oversized image as a remote change, and
+/** Compare a local draft against a stored copy using exactly what storage
+ *  can represent: the projection every window persists. Comparing the raw
+ *  local images would flag every oversized image as a remote change, and
  *  comparing lengths only (the old bug) missed same-count content swaps. */
 function persistedProjectionEquals(local: ChatDraft, remote: ChatDraft): boolean {
   if (local.value !== remote.value) return false;
@@ -106,82 +113,95 @@ function persistedProjectionEquals(local: ChatDraft, remote: ChatDraft): boolean
     image.data === remote.images[index].data && image.mimeType === remote.images[index].mimeType);
 }
 
-/** The persisted form is always a plain object map. Arrays and primitives
- *  must never parse as "an empty snapshot" — that would mirror-delete every
- *  parked key this window holds. */
-function isPlainDraftMap(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function hydrateFromStorage(): void {
-  if (hydrated || typeof window === "undefined") return;
-  hydrated = true;
-  const stored = getPrefJson<unknown>(APP_PREF_KEYS.chatDrafts);
-  if (!isPlainDraftMap(stored)) return;
-  for (const [key, draft] of Object.entries(stored)) {
-    const parsed = readPersistedDraft(draft);
-    if (parsed) drafts.set(key, parsed);
-  }
-}
-
-function persistNow(): void {
-  if (typeof window === "undefined") return;
-  const entries = [...drafts.entries()]
-    .slice(-MAX_PERSISTED_DRAFTS)
-    .map(([key, draft]) => [
-      key,
-      {
-        value: draft.value,
-        images: draft.images.filter(imagePersistable),
-      },
-    ] as const);
-  let persisted = false;
-  try {
-    // Direct write, not setPrefJson: its swallowed quota/private-mode error
-    // must not clear the dirty flags below, or another window's snapshot
-    // could delete the only copy of an unsaved local edit.
-    window.localStorage.setItem(APP_PREF_KEYS.chatDrafts, JSON.stringify(Object.fromEntries(entries)));
-    persisted = true;
-  } catch {
-    persisted = false; // retried by the next scheduled persist
-  }
-  if (!persisted) return;
-  const written = new Set(entries.map(([key]) => key));
-  for (const key of [...dirtyKeys]) {
-    if (written.has(key)) {
-      // A key whose memory-only data (files, oversized images) never reached
-      // storage stays protected until it is deleted or becomes persistable.
-      const draft = drafts.get(key);
-      if (draft && hasMemoryOnlyData(draft)) continue;
-      dirtyKeys.delete(key);
-    } else if (!drafts.has(key)) {
-      // Tombstone: the deletion itself was just persisted.
-      dirtyKeys.delete(key);
+function migrateDrafts(storage: Storage): void {
+  if (migrated) return;
+  const legacy = getPrefJson<Record<string, ChatDraft>>(APP_PREF_KEYS.chatDrafts);
+  if (legacy) {
+    let at = 0;
+    for (const [key, draft] of Object.entries(legacy)) {
+      const target = STORAGE_PREFIX + key;
+      if (typeof draft?.value !== "string" || !Array.isArray(draft.images) || storage.getItem(target) !== null) continue;
+      storage.setItem(target, JSON.stringify({ ...storedFields(draft), at: ++at }));
     }
-    // else: capped out of the 40-entry window — keep local protection until
-    // the key is old enough to be evicted or fits again.
+    storage.removeItem(APP_PREF_KEYS.chatDrafts);
   }
+  migrated = true;
 }
 
-function schedulePersist(): void {
+function trimStoredDrafts(storage: Storage): void {
+  const keys: string[] = [];
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i);
+    if (key?.startsWith(STORAGE_PREFIX)) keys.push(key);
+  }
+  if (keys.length <= MAX_PERSISTED_DRAFTS) return;
+  const oldestFirst = keys.map(key => ({ key, at: JSON.parse(storage.getItem(key) ?? "null")?.at ?? 0 }))
+    .sort((a, b) => a.at - b.at);
+  for (const { key } of oldestFirst.slice(0, keys.length - MAX_PERSISTED_DRAFTS)) storage.removeItem(key);
+}
+
+/** Write every pending key: a draft this window holds, or the removal of one
+ *  it dropped. A key whose write throws stays pending and is retried by the
+ *  next save; the other drafts can still fit. Only the changed keys are
+ *  written, so two windows editing different drafts never overwrite one
+ *  another. No-op without a window. */
+function writePendingDrafts(): void {
   if (typeof window === "undefined") return;
+  const storage = window.localStorage;
+  migrateDrafts(storage);
+  const now = Date.now();
+  const count = pending.size;
+  let index = 0;
+  for (const changed of pending) {
+    const draft = drafts.get(changed);
+    const target = STORAGE_PREFIX + changed;
+    try {
+      if (draft) {
+        // Preserve edit order within a single debounced batch.
+        const at = now + index++ / count;
+        storage.setItem(target, JSON.stringify({ ...storedFields(draft), at }));
+      } else {
+        storage.removeItem(target);
+      }
+      pending.delete(changed);
+    } catch {
+      // Retry this key on the next save; other drafts can still fit.
+    }
+  }
+  trimStoredDrafts(storage);
+}
+
+function schedulePersist(key: string): void {
+  if (typeof window === "undefined") return;
+  pending.delete(key);
+  pending.add(key);
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     persistTimer = null;
-    persistNow();
+    try {
+      writePendingDrafts();
+    } catch {
+      // Storage may be full or unavailable. Keep unsaved edits in memory.
+    }
   }, 250);
 }
 
-/** Cancel the debounced persist and write localStorage synchronously. Used on
- *  `pagehide`, where a 250ms timer would never fire. No-op without a window. */
+/** Cancel the debounced persist and write every pending key to localStorage
+ *  synchronously. Used on `pagehide`, where a 250ms timer would never fire.
+ *  A key whose write fails stays pending (protected against another
+ *  window's deletes) and is retried by the next save. No-op without a window. */
 export function flushDrafts(): void {
   if (typeof window === "undefined") return;
   if (persistTimer) {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
-  hydrateFromStorage();
-  persistNow();
+  if (pending.size === 0) return;
+  try {
+    writePendingDrafts();
+  } catch {
+    // Storage may be full or unavailable. Keep unsaved edits in memory.
+  }
 }
 
 type ParkedDraftsListener = () => void;
@@ -211,49 +231,36 @@ function installParkedStorageListener(): void {
   if (storageListenerInstalled || typeof window === "undefined") return;
   storageListenerInstalled = true;
   window.addEventListener("storage", (event: StorageEvent) => {
-    if (event.key !== APP_PREF_KEYS.chatDrafts) return;
+    // One draft per storage key; only parked keys are mirrored (an active
+    // `new:<id>:<cwd>` key belongs to the window that is typing into it).
+    if (!event.key?.startsWith(STORAGE_PREFIX + PARKED_NEW_SESSION_PREFIX)) return;
     if (event.storageArea && event.storageArea !== window.localStorage) return;
-    if (!event.newValue) return;
-    let stored: Record<string, unknown> | null = null;
-    try {
-      const parsed: unknown = JSON.parse(event.newValue);
-      if (isPlainDraftMap(parsed)) stored = parsed;
-    } catch {
-      return; // malformed snapshot: keep this window's state untouched
+    const key = event.key.slice(STORAGE_PREFIX.length);
+    // Unsaved local edits — a delete not yet written included — always win
+    // over whatever the other window wrote or removed.
+    if (pending.has(key)) return;
+    const local = drafts.get(key);
+    // The in-memory copy is the only copy when storage cannot represent the
+    // draft (files, oversized images): never overwrite or drop it.
+    if (local && hasMemoryOnlyData(local)) return;
+    if (event.newValue !== null) {
+      let remote: ChatDraft | null;
+      try {
+        remote = readStoredDraft(JSON.parse(event.newValue));
+      } catch {
+        return; // malformed entry: keep this window's state untouched
+      }
+      // Not a draft (a primitive, an array, an empty entry): nothing to sync.
+      if (!remote) return;
+      if (local && persistedProjectionEquals(local, remote)) return;
+      drafts.set(key, remote);
+    } else {
+      // A parked key the other window dropped disappears here too, or this
+      // window's next edit of it would resurrect it.
+      drafts.delete(key);
     }
-    if (!stored) return; // valid JSON but not a draft map (arrays included): nothing to sync
-    hydrateFromStorage();
-    let changed = false;
-    const remoteParked = new Set<string>();
-    for (const [key, value] of Object.entries(stored)) {
-      if (!key.startsWith(PARKED_NEW_SESSION_PREFIX)) continue;
-      remoteParked.add(key);
-      const parsed = readPersistedDraft(value);
-      if (!parsed) continue;
-      const local = drafts.get(key);
-      // The in-memory copy is the only copy when storage cannot represent the
-      // draft (files, oversized images): never overwrite it from a snapshot.
-      if (local && hasMemoryOnlyData(local)) continue;
-      // Unsaved local edits always win over whatever the other window wrote.
-      if (dirtyKeys.has(key)) continue;
-      if (local && persistedProjectionEquals(local, parsed)) continue;
-      drafts.set(key, parsed);
-      changed = true;
-    }
-    // Remote deletions: a parked key the other window dropped disappears here
-    // too, or this window's next persist would resurrect it. Keys with unsaved
-    // local edits — or whose memory-only copy never reached storage — survive.
-    for (const key of [...drafts.keys()]) {
-      if (!key.startsWith(PARKED_NEW_SESSION_PREFIX)) continue;
-      if (remoteParked.has(key)) continue;
-      const local = drafts.get(key);
-      if (local && hasMemoryOnlyData(local)) continue;
-      if (dirtyKeys.has(key)) continue;
-      if (drafts.delete(key)) changed = true;
-    }
-    // Only parked keys are synced; this never writes storage back, so two
-    // windows cannot ping-pong.
-    if (changed) scheduleParkedNotify();
+    // Mirroring never writes storage back, so two windows cannot ping-pong.
+    scheduleParkedNotify();
   });
 }
 
@@ -272,47 +279,83 @@ export function subscribeParkedDrafts(listener: ParkedDraftsListener): () => voi
   };
 }
 
-/** All parked new-session drafts currently in memory (hydrated from storage),
- *  in map insertion order. Drafts are cloned; callers cannot mutate the store. */
+/** Every parked new-session draft this browser can see: the copies this
+ *  window holds in memory (edits not yet written included, and the only copy
+ *  of files or an oversized image) plus the entries in storage — the ones
+ *  other windows wrote — in storage order. A key this window deleted but has
+ *  not written yet is not listed. Drafts are cloned; callers cannot mutate
+ *  the store. */
 export function listParkedNewSessionDrafts(): ParkedNewSessionDraft[] {
-  hydrateFromStorage();
   const result: ParkedNewSessionDraft[] = [];
+  const listed = new Set<string>();
   for (const [key, draft] of drafts) {
     if (!key.startsWith(PARKED_NEW_SESSION_PREFIX)) continue;
+    listed.add(key);
     result.push({ cwd: key.slice(PARKED_NEW_SESSION_PREFIX.length), draft: cloneDraft(draft) });
+  }
+  if (typeof window === "undefined") return result;
+  const storedPrefix = STORAGE_PREFIX + PARKED_NEW_SESSION_PREFIX;
+  try {
+    const storage = window.localStorage;
+    migrateDrafts(storage);
+    for (let i = 0; i < storage.length; i++) {
+      const storedKey = storage.key(i);
+      if (!storedKey?.startsWith(storedPrefix)) continue;
+      const key = storedKey.slice(STORAGE_PREFIX.length);
+      // Held in memory (listed above, fresher) or a delete not yet written.
+      if (listed.has(key) || pending.has(key)) continue;
+      // One unreadable entry must not hide the drafts stored after it.
+      let parsed: ChatDraft | null = null;
+      try {
+        parsed = readStoredDraft(JSON.parse(storage.getItem(storedKey) ?? "null"));
+      } catch {
+        continue;
+      }
+      if (!parsed) continue;
+      listed.add(key);
+      result.push({ cwd: key.slice(PARKED_NEW_SESSION_PREFIX.length), draft: cloneDraft(parsed) });
+    }
+  } catch {
+    // Storage unavailable: the drafts read so far are listed.
   }
   return result;
 }
 
 export function getDraft(key: string): ChatDraft | null {
-  hydrateFromStorage();
-  const draft = drafts.get(key);
-  return draft ? cloneDraft(draft) : null;
+  const current = drafts.get(key);
+  if (current) return cloneDraft(current);
+  if (pending.has(key) || typeof window === "undefined") return null;
+
+  let saved: ChatDraft | null = null;
+  try {
+    const storage = window.localStorage;
+    migrateDrafts(storage);
+    saved = readStoredDraft(JSON.parse(storage.getItem(STORAGE_PREFIX + key) ?? "null"));
+  } catch {
+    // A failed migration leaves the original snapshot readable.
+    saved = readStoredDraft(getPrefJson<Record<string, ChatDraft>>(APP_PREF_KEYS.chatDrafts)?.[key]);
+  }
+  if (!saved) return null;
+  drafts.set(key, saved);
+  return cloneDraft(saved);
 }
 
 export function setDraft(key: string, draft: ChatDraft): void {
-  hydrateFromStorage();
-  dirtyKeys.add(key);
   if (isEmptyDraft(draft)) {
-    const had = drafts.delete(key);
-    if (had) notifyParkedKeyChanged(key);
-    schedulePersist();
+    drafts.delete(key);
+    notifyParkedKeyChanged(key);
+    schedulePersist(key);
     return;
   }
-  // Map.set() does not refresh insertion order for an existing key. Delete it
-  // first so the persistence cap below keeps the most recently edited drafts.
-  drafts.delete(key);
   drafts.set(key, cloneDraft(draft));
   notifyParkedKeyChanged(key);
-  schedulePersist();
+  schedulePersist(key);
 }
 
 export function clearDraft(key: string): void {
-  hydrateFromStorage();
-  dirtyKeys.add(key);
-  const had = drafts.delete(key);
-  if (had) notifyParkedKeyChanged(key);
-  schedulePersist();
+  drafts.delete(key);
+  notifyParkedKeyChanged(key);
+  schedulePersist(key);
 }
 
 export function mergeRestoredSubmissionText(submitted: string, current: string): string {

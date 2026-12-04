@@ -132,18 +132,19 @@ test("the initial ?cwd adoption runs against the real store and consumes the par
   draftStore.clearDraft(activeKey);
 });
 
-const DRAFTS_STORAGE_KEY = "pi-chat-drafts-v1";
+const DRAFTS_STORAGE_PREFIX = "pi-chat-draft-v2:";
 // The store's cross-window path is the `storage` listener it installs with its
 // first subscriber; a parked draft another window wrote reaches this page
 // exactly that way (not through setDraft, which marks the key as this page's).
+// One draft per storage key since upstream 0.8.9, and the browser has applied
+// the other window's write to the shared localStorage before it fires.
 draftStore.subscribeParkedDrafts(() => {});
 const writeParkedDraftFromOtherWindow = (key, value) => {
-  const snapshot = JSON.parse(storage.get(DRAFTS_STORAGE_KEY) ?? "{}");
-  snapshot[key] = { value, images: [] };
-  const newValue = JSON.stringify(snapshot);
-  storage.set(DRAFTS_STORAGE_KEY, newValue);
+  const storageKey = DRAFTS_STORAGE_PREFIX + key;
+  const newValue = JSON.stringify({ value, images: [], at: Date.now() });
+  storage.set(storageKey, newValue);
   for (const handler of [...(listeners.get("storage") ?? [])]) {
-    handler({ key: DRAFTS_STORAGE_KEY, storageArea: globalThis.window.localStorage, newValue });
+    handler({ key: storageKey, storageArea: globalThis.window.localStorage, newValue });
   }
 };
 

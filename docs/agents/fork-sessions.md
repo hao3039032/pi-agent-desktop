@@ -167,22 +167,26 @@ orphaned it (see below). Drafts now have a sidebar presence:
     declines and the draft stays parked, where the sidebar row and the reload
     path still own it. A second `pagehide` without a restore keeps the first
     token.
+- Storage is one localStorage key per draft since the v0.8.9 merge (`pi-chat-draft-v2:<key>` = `{ value, images, at }`): `getDraft()` reads a key lazily, a save writes only the changed keys (`pending`), the old `pi-chat-drafts-v1` blob is migrated on first touch, and the 40-draft cap trims by `at`. Two windows editing different drafts therefore never overwrite one another; a pending key absent from memory is a delete not yet written.
 - Cross-window sync is parked-key-only and conflict-scoped: the `storage`
-  listener adopts remote adds/updates and mirrors remote deletes for parked
-  keys whose local copy is committed (persisted); keys with unsaved local
-  edits — or memory-only data storage cannot represent (attached files,
+  listener takes events whose key is a parked draft's storage key, adopts a
+  well-formed remote draft and mirrors a removal (`newValue: null`) for parked
+  keys whose local copy is committed (written, not pending); keys with unsaved
+  local edits — or memory-only data storage cannot represent (attached files,
   oversized images), whose in-memory copy is the only copy — always win, and
   keep winning until the key is deleted locally or becomes fully
-  persistable. A persist that fails (quota / private mode) keeps those
-  protections: only keys actually included in the written 40-entry snapshot
-  (or tombstones whose deletion was written) lose their dirty flag. Snapshot
-  comparison uses the persisted projection (text + persistable image
-  data/mime in order); arrays and primitives never parse as an empty map.
-  The listener never writes storage back, so windows cannot ping-pong.
-  Concurrent edits to the same parked draft in two windows are
-  last-write-wins on persist — there is no merge, and memory-only keys are
-  exempt from sync entirely while they hold such data (not real-time
-  consistent across windows).
+  persistable. A save that fails (quota / private mode) keeps the key pending,
+  so those protections survive it. Comparison uses the persisted projection
+  (text + persistable image data/mime in order); a malformed or non-draft
+  entry is ignored, never read as a removal, and a key this window never read
+  (its row comes from storage) still notifies on a remote change. The listener
+  never writes storage back, so windows cannot ping-pong. Concurrent edits to
+  the same parked draft in two windows are last-write-wins on save — there is
+  no merge, and memory-only keys are exempt from sync entirely while they
+  hold such data (not real-time consistent across windows).
+  `listParkedNewSessionDrafts()` lists the in-memory parked drafts (unsaved
+  edits included, unwritten deletes hidden) and then scans storage for the
+  rest, each entry parsed on its own.
 - Parked rows wait for the first successful `/api/sessions` load before they
   render (the server's chat identity is what classifies chat cwds). The
   active new-session row is classified through `knownChatCwd` — the chat cwd
