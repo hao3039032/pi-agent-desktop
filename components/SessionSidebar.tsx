@@ -640,14 +640,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const [continueChat, setContinueChat] = useState<SessionInfo | null>(null);
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => loadUnreadSessionIds());
-  // Parked new-session drafts ("parked-new:<cwd>" keys) are re-read from the
-  // draft store's in-memory map on each render; this bump is what triggers
-  // those re-renders when one is parked, restored, cleared — or written by
-  // another window of the same app. Gated on the first successful session
+  // Parked new-session drafts ("parked-new:<cwd>" keys) are memoized on
+  // `parkedTick` and recomputed when one is parked, restored, cleared,
+  // trimmed, or changed by another window of the same app. Gated on the first
+  // successful session
   // list load (see `sessionsLoaded`) so unclassified chat cwds never render as
   // project rows; this also keeps the server and client first paint identical
   // (both start with no rows).
-  const [, bumpParkedDrafts] = useReducer((tick: number) => tick + 1, 0);
+  const [parkedTick, bumpParkedDrafts] = useReducer((tick: number) => tick + 1, 0);
   useEffect(() => (
     subscribeParkedDrafts(() => bumpParkedDrafts())
   ), []);
@@ -655,7 +655,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // another window can extend (it opened a worktree this window never saw).
   // Re-render on that change, or the row keeps the grouping of a stale map.
   useEffect(() => subscribeCwdProjectRoots(() => bumpParkedDrafts()), []);
-  const parkedNewSessionDrafts = sessionsLoaded ? listParkedNewSessionDrafts() : [];
+  // Memoized on the parked-draft tick: listParkedNewSessionDrafts() also scans
+  // storage (JSON.parse + clone of every parked draft), so it must not run on
+  // every render; the subscriptions above bump the tick on any parked change.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- parkedTick is the recompute trigger, not read in the callback
+  const parkedNewSessionDrafts = useMemo(() => (sessionsLoaded ? listParkedNewSessionDrafts() : []), [sessionsLoaded, parkedTick]);
   const previousRunningSessionIdsRef = useRef<Set<string>>(new Set());
   const previousSuppressedCompletionSessionIdsRef = useRef<Set<string>>(new Set());
   // Once polling has delivered a snapshot it is the source of truth for

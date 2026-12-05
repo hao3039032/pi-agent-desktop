@@ -419,3 +419,47 @@ test("only a lease reply with nothing under way releases; any activity reopens",
   assert.equal(sessionLeaseShowsActivity("unanswered"), false, "and reopens nothing");
   assert.equal(sessionLeaseShowsActivity(null), false);
 });
+
+test("reattach with includeState does not adopt an in-flight state-less session read", async () => {
+  const state = await setup();
+  try {
+    await connectIdle(state);
+    // Hold the next plain session read open while the page hides and returns.
+    const originalFetch = globalThis.fetch;
+    let releasePlainRead = null;
+    let heldPlainRead = false;
+    globalThis.fetch = async (requestUrl, init = {}) => {
+      if (!heldPlainRead && typeof requestUrl === "string" && requestUrl.startsWith("/api/sessions/s1?")) {
+        heldPlainRead = true;
+        return new Promise((resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+          releasePlainRead = () => resolve(originalFetch(requestUrl, init));
+        });
+      }
+      return originalFetch(requestUrl, init);
+    };
+
+    // An agent_start -> agent_settled transition triggers a plain loadSession("s1") (includeState=false).
+    state.open()[0].emit({ type: "agent_start" });
+    state.open()[0].emit({ type: "agent_settled" });
+    await settle();
+    assert.equal(heldPlainRead, true, "plain read is in flight");
+
+    state.hide();
+    await state.tick(HIDDEN_PAGE_GRACE_MS);
+    assert.equal(state.open().length, 0, "idle stream was released while hidden");
+
+    state.server.state = { isStreaming: false, isPromptRunning: false, isCompacting: true };
+    const stateReadsBefore = state.requests.filter((url) => url === "/api/sessions/s1/state").length;
+    setVisibility("visible");
+    await settle();
+    state.hook.flush();
+
+    const stateReadsAfter = state.requests.filter((url) => url === "/api/sessions/s1/state").length;
+    assert.equal(stateReadsAfter, stateReadsBefore + 1, "reattach still fetched /state instead of adopting the plain read");
+    assert.equal(state.hook.result.isCompacting, true, "applyLoadedAgentState received the live state");
+    releasePlainRead?.();
+  } finally {
+    await teardown(state);
+  }
+});

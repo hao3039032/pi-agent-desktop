@@ -51,6 +51,17 @@ export class SessionUiStateLockedError extends Error {
   }
 }
 
+/**
+ * The change would write a file past the size the store can read back. No path
+ * in the message: the route answers it to a caller that may be remote.
+ */
+export class SessionUiStateFullError extends Error {
+  constructor(message = "The session UI state is full; the change was not saved") {
+    super(message);
+    this.name = "SessionUiStateFullError";
+  }
+}
+
 interface CachedRead {
   mtimeMs: number;
   size: number;
@@ -164,14 +175,18 @@ export function getSessionUiStateRevision(path?: string): number | null {
   }
 }
 
-/** Sets an unparsable file aside beside itself; best effort. */
-function backUpCorruptFile(path: string): void {
+function isTooLargeReadError(error: unknown): boolean {
+  return error instanceof Error && error.message.endsWith(` is larger than ${MAX_BYTES} bytes`);
+}
+
+/** Sets an unusable file aside beside itself; best effort. `reason` says why it was unusable. */
+function backUpCorruptFile(path: string, reason = "could not be parsed"): void {
   const backup = `${path}.corrupt-${Date.now()}`;
   try {
     renameSync(path, backup);
-    console.warn(`[pi-web] ${path} could not be parsed; moved it to ${backup} and started from an empty session UI state`);
+    console.warn(`[pi-web] ${path} ${reason}; moved it to ${backup} and started from an empty session UI state`);
   } catch (error) {
-    console.warn(`[pi-web] ${path} could not be parsed and could not be moved aside (${error instanceof Error ? error.message : String(error)}); starting from an empty session UI state`);
+    console.warn(`[pi-web] ${path} ${reason} and could not be moved aside (${error instanceof Error ? error.message : String(error)}); starting from an empty session UI state`);
   }
 }
 
@@ -195,24 +210,47 @@ function editState(
     }
     try {
       const lastRevision = cache().revisions.get(path) ?? 0;
-      const text = readRegularFileText(path, MAX_BYTES);
+      let text: string | undefined;
+      // A file past MAX_BYTES is as unusable as an unparsable one: it is set
+      // aside below, so the store recovers instead of throwing on every later
+      // read and write. Every other read failure still propagates.
+      let tooLarge = false;
+      try {
+        const stats = statSync(path);
+        if (stats.isFile() && stats.size > MAX_BYTES) tooLarge = true;
+        else text = readRegularFileText(path, MAX_BYTES);
+      } catch (error) {
+        if (isTooLargeReadError(error)) {
+          tooLarge = true;
+        } else {
+          const code = errorCode(error);
+          if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+        }
+      }
       let state: SessionUiState;
       const extras: Record<string, unknown> = {};
       let reset = false;
-      if (text === undefined) {
+      let backupReason: string | null = null;
+      if (tooLarge) {
+        backupReason = "is larger than the store can read";
+        state = { ...emptySessionUiState(), revision: lastRevision + 1 };
+        // Recovering an unusable file: write the fresh state even when the edit itself changes nothing.
+        reset = true;
+      } else if (text === undefined) {
         // A removed file starts over, but its revision keeps counting so clients notice.
         state = { ...emptySessionUiState(), revision: lastRevision };
       } else {
         const parsed = parseStateText(text);
         if (parsed.ok) {
           state = parsed.state;
+          noteRevision(path, state.revision);
           for (const [key, value] of Object.entries(parsed.raw)) {
             if (!KNOWN_KEYS.has(key)) extras[key] = value;
           }
         } else {
-          backUpCorruptFile(path);
+          backupReason = "could not be parsed";
           state = { ...emptySessionUiState(), revision: lastRevision + 1 };
-          // The file was moved away: write the fresh state even when the edit itself changes nothing.
+          // Recovering an unusable file: write the fresh state even when the edit itself changes nothing.
           reset = true;
         }
       }
@@ -229,7 +267,11 @@ function editState(
         ...(next.archivedProjects && Object.keys(next.archivedProjects).length > 0 ? { archivedProjects: next.archivedProjects } : {}),
         ...extras,
       };
-      writePrivateFileAtomicSync(path, JSON.stringify(document, null, 2) + "\n");
+      const serialized = JSON.stringify(document, null, 2) + "\n";
+      // The store reads with MAX_BYTES: a larger file could never be read back.
+      if (Buffer.byteLength(serialized, "utf8") > MAX_BYTES) throw new SessionUiStateFullError();
+      if (backupReason) backUpCorruptFile(path, backupReason);
+      writePrivateFileAtomicSync(path, serialized);
       noteRevision(path, next.revision);
       try {
         const stats = statSync(path);
@@ -265,8 +307,12 @@ export async function forgetSessionUiState(ids: Iterable<string>, path?: string)
   if (wanted.length === 0) return;
   const has = (state: SessionUiState) => wanted.some((id) => Object.prototype.hasOwnProperty.call(state.sessions, id));
   // Deleting a session must not lock or create anything when it had no pin or archive time.
-  // A file that cannot be read throws here: the locked read could not do better.
-  if (!has(loadState(target))) return;
+  // An oversize file is recovered under the lock below; every other read failure still throws.
+  try {
+    if (!has(loadState(target))) return;
+  } catch (error) {
+    if (!isTooLargeReadError(error)) throw error;
+  }
   await editState(target, (state) => {
     if (!has(state)) return { state, changed: false };
     const sessions = { ...state.sessions };

@@ -147,6 +147,28 @@ test("a name with no room left is refused, and nothing is written", async () => 
   assert.equal(renamed.revision, 6);
 });
 
+test("an archived project with no room left answers 409 full and writes nothing", async () => {
+  await reset();
+  await mkdir(agentDir, { recursive: true });
+  const archivedProjects = Object.fromEntries(
+    Array.from({ length: 1000 }, (_, index) => [`/p${index}`, { archivedAt: 1, root: `/p${index}` }]),
+  );
+  await writeFile(statePath, JSON.stringify({ version: 1, revision: 5, sessions: {}, projects: {}, archivedProjects }));
+  const before = await readFile(statePath, "utf8");
+
+  const response = await post({ action: "archive-project", projectKey: "/new", root: "/new", archived: true });
+  assert.equal(response.status, 409);
+  const body = await response.json();
+  assert.equal(body.reason, "full");
+  assert.equal(typeof body.error, "string");
+  assert.equal(await readFile(statePath, "utf8"), before);
+
+  // An already-archived project can still update its root.
+  const updated = await okState(await post({ action: "archive-project", projectKey: "/p1", root: "/P1", archived: true }));
+  assert.equal(updated.archivedProjects["/p1"].root, "/P1");
+  assert.equal(updated.revision, 6);
+});
+
 test("refuses untrusted, non-JSON and invalid requests without writing", async () => {
   await reset();
   const cases = [
@@ -160,6 +182,7 @@ test("refuses untrusted, non-JSON and invalid requests without writing", async (
     [post("null"), 400, "invalid-request"],
     [post({ action: "set", ids: ["a"], pinned: true, archived: false }), 400, "invalid-request"],
     [post({ action: "set", ids: ["../escape"], pinned: true }), 400, "invalid-request"],
+    [post({ action: "set", ids: ["a".repeat(257)], pinned: true }), 400, "invalid-request"],
     [post({ action: "set", ids: [], archived: true }), 400, "invalid-request"],
     [post({ action: "pin-project", projectKey: "", root: "/r", pinned: true }), 400, "invalid-request"],
     [post({ action: "add-projects", keys: [] }), 400, "invalid-request"],
@@ -211,4 +234,34 @@ test("a lock held elsewhere answers 409 locked", async () => {
   } finally {
     await rm(`${statePath}.lock`, { recursive: true, force: true });
   }
+});
+
+test("a write that would pass the size ceiling answers 409 full and writes nothing", async () => {
+  await reset();
+  const first = await okState(await post({ action: "set", ids: ["keep"], pinned: true }));
+
+  // Valid ids: only the file's own ceiling can stop the id count growing.
+  let response = null;
+  let beforeRefused = null;
+  for (let batch = 0; batch < 200 && !response; batch++) {
+    const ids = Array.from({ length: 500 }, (_, index) => "b".repeat(240) + String(batch * 500 + index).padStart(8, "0"));
+    const snapshot = await readFile(statePath, "utf8");
+    const attempt = await post({ action: "set", ids, pinned: true });
+    if (attempt.status !== 200) {
+      response = attempt;
+      beforeRefused = snapshot;
+    }
+  }
+  assert.ok(response, "the ceiling was reached");
+  assert.equal(response.status, 409);
+  const body = await response.json();
+  assert.equal(body.reason, "full");
+  assert.doesNotMatch(body.error, /[\\/]/, "no path in the answer");
+  assert.ok((await stat(statePath)).size <= 4 * 1024 * 1024);
+
+  // The refused write left the file as it was, and the store still works.
+  assert.equal(await readFile(statePath, "utf8"), beforeRefused);
+  const after = await okState(await post({ action: "set", ids: ["later"], archived: true }));
+  assert.ok(Object.keys(after.sessions).includes("keep"));
+  assert.ok(after.revision > first.revision);
 });

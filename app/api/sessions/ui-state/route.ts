@@ -2,10 +2,13 @@ import { NextResponse } from "next/server";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
   readSessionUiState,
+  SessionUiStateFullError,
   SessionUiStateLockedError,
   updateSessionUiState,
 } from "@/lib/session-ui-state";
 import {
+  ARCHIVED_PROJECTS_MAX_BYTES,
+  MAX_ARCHIVED_PROJECTS,
   MAX_PROJECT_NAMES,
   PROJECT_NAMES_MAX_BYTES,
   parseSessionUiStateRequest,
@@ -63,9 +66,13 @@ export async function POST(req: Request) {
     if (request.action === "rename-project" && request.name !== null && storedProjectName(state, request.projectKey) !== request.name) {
       return refusal(409, "full", `No room for another project name (at most ${MAX_PROJECT_NAMES}, ${PROJECT_NAMES_MAX_BYTES / 1024} KiB in all)`);
     }
+    if (request.action === "archive-project" && request.archived && state.archivedProjects?.[request.projectKey]?.root !== request.root) {
+      return refusal(409, "full", `No room for another archived project (at most ${MAX_ARCHIVED_PROJECTS}, ${ARCHIVED_PROJECTS_MAX_BYTES / 1024} KiB in all)`);
+    }
     return NextResponse.json({ state } satisfies SessionUiStateResponse, { headers: NO_STORE });
   } catch (error) {
     if (error instanceof SessionUiStateLockedError) return refusal(409, "locked", error.message);
+    if (error instanceof SessionUiStateFullError) return refusal(409, "full", error.message);
     return refusal(500, "internal", error instanceof Error ? error.message : String(error));
   }
 }

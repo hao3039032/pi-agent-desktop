@@ -135,9 +135,24 @@ function trimStoredDrafts(storage: Storage): void {
     if (key?.startsWith(STORAGE_PREFIX)) keys.push(key);
   }
   if (keys.length <= MAX_PERSISTED_DRAFTS) return;
-  const oldestFirst = keys.map(key => ({ key, at: JSON.parse(storage.getItem(key) ?? "null")?.at ?? 0 }))
+  // One unreadable entry must not throw out of the whole trim: it is the only
+  // cleaner, so a throw would leave the quota off for good (as the other
+  // readers here isolate a malformed entry).
+  const storedAt = (key: string): number => {
+    try {
+      return JSON.parse(storage.getItem(key) ?? "null")?.at ?? 0;
+    } catch {
+      return 0;
+    }
+  };
+  const oldestFirst = keys.map(key => ({ key, at: storedAt(key) }))
     .sort((a, b) => a.at - b.at);
-  for (const { key } of oldestFirst.slice(0, keys.length - MAX_PERSISTED_DRAFTS)) storage.removeItem(key);
+  for (const { key } of oldestFirst.slice(0, keys.length - MAX_PERSISTED_DRAFTS)) {
+    storage.removeItem(key);
+    // Notify subscribers if a storage-only parked draft was evicted so a
+    // memoized sidebar list drops the row instead of pinning a ghost entry.
+    notifyParkedKeyChanged(key.slice(STORAGE_PREFIX.length));
+  }
 }
 
 /** Write every pending key: a draft this window holds, or the removal of one

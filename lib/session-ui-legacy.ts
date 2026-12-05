@@ -14,6 +14,7 @@
 import { APP_PREF_KEYS, getPrefJson, removePref } from "./app-prefs";
 import {
   chunkForSessionUiRequests,
+  MAX_SESSION_ID_LENGTH,
   SESSION_ID_PATTERN,
   type SessionUiStateRequest,
 } from "./session-ui-state-shared";
@@ -45,13 +46,14 @@ function unique(values: readonly string[]): string[] {
   return [...new Set(values)];
 }
 
-const isSessionId = (id: string) => SESSION_ID_PATTERN.test(id);
+const isSessionId = (id: string) => id.length <= MAX_SESSION_ID_LENGTH && SESSION_ID_PATTERN.test(id);
 const isProjectRoot = (root: string) => root.length > 0 && root.length <= MAX_PROJECT_STRING_LENGTH && root !== "__proto__";
 
 /**
  * Flags as stored by an older build. Project and chat sessions shared one id
  * space there as here, so both lists merge; entries the server would refuse
- * (not a session id, an over-long root) are dropped instead of failing the lot.
+ * (not a session id, an over-long id or root) are dropped instead of failing
+ * the lot.
  */
 export function parseLegacySessionUiFlags(read: (key: (typeof LEGACY_SESSION_UI_KEYS)[number]) => unknown): LegacySessionUiFlags {
   return {

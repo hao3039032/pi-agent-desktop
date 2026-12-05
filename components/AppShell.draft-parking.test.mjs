@@ -15,6 +15,8 @@ const storage = new Map();
 const listeners = new Map();
 globalThis.window = {
   localStorage: {
+    get length() { return storage.size; },
+    key: (index) => [...storage.keys()][index] ?? null,
     getItem: (key) => storage.get(key) ?? null,
     setItem: (key, value) => storage.set(key, value),
     removeItem: (key) => storage.delete(key),

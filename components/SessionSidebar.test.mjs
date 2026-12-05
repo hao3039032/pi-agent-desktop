@@ -427,8 +427,10 @@ test("unsent drafts show as rows in the project tree and stay out of Chats", () 
   assert.match(source, /subscribeParkedDrafts\(\(\) => bumpParkedDrafts\(\)\)/);
   // Parked rows wait for the first successful session list load: without the
   // server's chat identity a parked chat draft would render as a project
-  // group. This also keeps the SSR and client first paint identical.
-  assert.match(source, /const parkedNewSessionDrafts = sessionsLoaded \? listParkedNewSessionDrafts\(\) : \[\];/);
+  // group. This also keeps the SSR and client first paint identical. The list
+  // is memoized on the parked-draft tick (it also scans storage); the
+  // sessionsLoaded gate is unchanged.
+  assert.match(source, /const parkedNewSessionDrafts = useMemo\(\(\) => \(sessionsLoaded \? listParkedNewSessionDrafts\(\) : \[\]\), \[sessionsLoaded, parkedTick\]\);/);
   assert.match(source, /setSessionsLoaded\(true\)/);
   // The helper receives the chat filter, so chat cwds never produce rows or
   // synthetic groups, and the archived roots so a parked draft hides exactly
@@ -534,8 +536,9 @@ test("the shell-known chat cwd classifies the active row before the list loads",
     /if \(knownChatCwd && cwd === knownChatCwd\) return true;\s*if \(chatWorkspaceCwd && cwd === chatWorkspaceCwd\) return true;/,
   );
   // The parked half stays gated on the list load; the active half does not
-  // wait for it (a project cwd appears immediately).
-  assert.match(source, /const parkedNewSessionDrafts = sessionsLoaded \? listParkedNewSessionDrafts\(\) : \[\];/);
+  // wait for it (a project cwd appears immediately). The list is memoized on
+  // the parked-draft tick; the sessionsLoaded gate is unchanged.
+  assert.match(source, /const parkedNewSessionDrafts = useMemo\(\(\) => \(sessionsLoaded \? listParkedNewSessionDrafts\(\) : \[\]\), \[sessionsLoaded, parkedTick\]\);/);
 
   // Behavioral: run the actual isChatCwd body with an empty session list
   // (the slow/failed list case) — only the shell-known cwd classifies.

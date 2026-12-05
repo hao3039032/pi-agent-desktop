@@ -11,6 +11,15 @@ export const SESSION_UI_STATE_VERSION = 1;
 /** The session ids pi writes (UUIDs); same as `lib/session-reader.ts`. */
 export const SESSION_ID_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 export const MAX_SESSION_UI_IDS_PER_REQUEST = 500;
+/**
+ * Longest session id a request or the file may carry. The pattern alone has
+ * no length bound, and the id COUNT is capped per request only: without this
+ * an id of any length is accepted and the `sessions` map, the one section
+ * with no byte cap, can outgrow the file's own size limit — after which it
+ * can no longer be read or written (pins and archive included). Real ids are
+ * a `<timestamp>_<uuid>` file stem, about 60 characters.
+ */
+export const MAX_SESSION_ID_LENGTH = 256;
 /** Longest projectKey or project root a request or the file may carry. */
 const MAX_PROJECT_STRING_LENGTH = 4096;
 /** Most projectKeys `projectOrder` holds. */
@@ -90,7 +99,7 @@ export type SessionUiStateRequest =
 
 export interface SessionUiStateResponse { state: SessionUiState }
 
-/** Why `POST /api/sessions/ui-state` refused; `error` is English diagnostic text. "full": no room for another project name. */
+/** Why `POST /api/sessions/ui-state` refused; `error` is English diagnostic text. "full": no room for another project name or archived project, or the change would take the file past its size ceiling. */
 export type SessionUiStateRefusalReason = "request-denied" | "content-type" | "invalid-request" | "full" | "locked" | "internal";
 export interface SessionUiStateErrorResponse { error: string; reason: SessionUiStateRefusalReason }
 
@@ -106,7 +115,9 @@ function isTimestamp(value: unknown): value is number {
 }
 
 function isSessionId(value: unknown): value is string {
-  return typeof value === "string" && SESSION_ID_PATTERN.test(value);
+  return typeof value === "string"
+    && value.length <= MAX_SESSION_ID_LENGTH
+    && SESSION_ID_PATTERN.test(value);
 }
 
 /** `__proto__` would set the record's prototype instead of adding a key. */

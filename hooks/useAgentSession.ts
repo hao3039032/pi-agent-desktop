@@ -548,7 +548,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const draftKeyAliasesRef = useRef(new Map<string, string>());
   const sessionHookMountedRef = useRef(true);
   // In-flight reads shared by opening and refresh, scoped to session/generation/run.
-  const loadFlightsRef = useRef(new Map<string, Promise<unknown>>());
+  const loadFlightsRef = useRef(new Map<string, { promise: Promise<unknown>; includeState: boolean }>());
   const sessionLoadIdRef = useRef(0);
   const sessionReadAbortRef = useRef<AbortController | null>(null);
   // Latest settled view state, readable from the unmount cleanup without
@@ -839,7 +839,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // reconcile) share one request unless the caller forces a fresh read.
     const flightKey = `${sid}:${sessionGenerationRef.current}:${promptRunIdRef.current}`;
     const inflight = options?.force ? undefined : loadFlightsRef.current.get(flightKey);
-    if (inflight) return await inflight;
+    // A caller that needs live agent state (mount, hidden-page reattach) must
+    // not adopt a plain read that resolves to null and skips applyLoadedAgentState.
+    if (inflight && (!includeState || inflight.includeState)) return await inflight.promise;
     const requestId = ++sessionLoadIdRef.current;
     sessionReadAbortRef.current?.abort();
     const controller = new AbortController();
@@ -1026,9 +1028,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (sessionReadAbortRef.current === controller) sessionReadAbortRef.current = null;
     }
     })();
-    loadFlightsRef.current.set(flightKey, flight);
+    const entry = { promise: flight, includeState };
+    loadFlightsRef.current.set(flightKey, entry);
     flight.finally(() => {
-      if (loadFlightsRef.current.get(flightKey) === flight) loadFlightsRef.current.delete(flightKey);
+      if (loadFlightsRef.current.get(flightKey) === entry) loadFlightsRef.current.delete(flightKey);
     });
     return await flight;
   }, [chatWorkspace, seedStreamingSnapshot, setToolPresetState, syncLiveModel]);
