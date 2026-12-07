@@ -36,6 +36,9 @@ url = "2"
 # version and features the updater plugin already pulls in, so this adds no
 # second HTTP stack; `json` is what parses the credential body.
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
+# Match the updater's existing provider; our credential client runs BEFORE
+# Updater::check() lazily installs it. Do not pull in a second TLS backend.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [target.'cfg(windows)'.dependencies]
 # A second launch (slow start, repeated icon clicks) must hand over to the

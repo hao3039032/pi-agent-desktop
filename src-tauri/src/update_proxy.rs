@@ -399,7 +399,7 @@ pub(crate) async fn fetch_credential(
         return Err(CredentialError::Unavailable);
     }
     let url = loopback_server_url(server).ok_or(CredentialError::Unavailable)?;
-    let client = reqwest::Client::builder()
+    let client = crate::update_http::client_builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(CREDENTIAL_TIMEOUT)

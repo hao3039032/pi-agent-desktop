@@ -1132,7 +1132,7 @@ async fn probe_relay_status(
     if remaining.is_zero() {
         return None;
     }
-    let client = reqwest::Client::builder()
+    let client = crate::update_http::client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(remaining.min(Duration::from_secs(10)))
         .build()
@@ -2053,6 +2053,58 @@ mod install_behavior_tests {
         stream.write_all(response.as_bytes()).ok();
         stream.write_all(&body).ok();
         stream.flush().ok();
+    }
+
+    /// Each path must work as the first HTTP client in a fresh process.
+    /// Other updater tests call Updater::check(), which installs a global TLS
+    /// provider and would otherwise hide the Settings cold-start crash.
+    #[test]
+    fn cold_update_clients_initialize_tls_before_the_plugin() {
+        const CHILD: &str = "PI_TEST_COLD_UPDATE_CLIENT";
+        const TEST: &str = "update_install::install_behavior_tests::cold_update_clients_initialize_tls_before_the_plugin";
+        let Ok(mode) = std::env::var(CHILD) else {
+            for mode in ["credential", "probe"] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(CHILD, mode)
+                    .output()
+                    .expect("start isolated TLS test");
+                assert!(output.status.success(), "{mode}: {}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr));
+            }
+            return;
+        };
+        assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all().build().unwrap();
+        runtime.block_on(async {
+            if mode == "credential" {
+                let server = Fixture::start(Arc::new(|_| (200, br#"{"apiKey":"test-literal-key","serviceOrigin":"https://ai-new-api.91prize.com"}"#.to_vec())));
+                let credential = update_proxy::fetch_credential(
+                    &Url::parse(&server.base()).unwrap(),
+                    &"d".repeat(32), &"i".repeat(32),
+                ).await.expect("cold credential request");
+                assert_eq!(credential.api_key, "test-literal-key");
+                let requests = server.requests();
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0].path, "/api/desktop/update-credentials");
+                assert_eq!(requests[0].header("authorization"), None);
+                assert_eq!(requests[0].header(update_proxy::DESKTOP_TOKEN_HEADER), Some("d".repeat(32).as_str()));
+                assert_eq!(requests[0].header(update_proxy::UPDATE_TOKEN_HEADER), Some("i".repeat(32).as_str()));
+            } else {
+                assert_eq!(mode, "probe");
+                let server = Fixture::start(Arc::new(|_| (403, Vec::new())));
+                assert_eq!(probe_relay_status(
+                    Some(&relay(&server)), None,
+                    Instant::now() + Duration::from_secs(5),
+                ).await, Some(403));
+            }
+        });
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        // Repeated calls must keep whichever provider is already installed.
+        crate::update_http::client_builder().build().expect("second client");
+        assert!(Arc::ptr_eq(provider, rustls::crypto::CryptoProvider::get_default().unwrap()));
     }
 
     /// A mock app with the updater plugin registered, as the shell has it.

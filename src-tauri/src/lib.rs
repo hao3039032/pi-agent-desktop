@@ -20,6 +20,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, Url};
 mod logging;
 mod native_prefs;
 mod shell;
+mod update_http;
 mod update_install;
 mod update_proxy;
 
