@@ -221,6 +221,10 @@ jobs:
         run: npm run distro:seed
 
       - name: Test the seeded permission stack
+        # Takes seconds. A leaked handle used to hold this step to the job's
+        # 6 h default (the v0.8.9 Windows release: a skipped session dispose
+        # left the permission system's heartbeat alive), so fail fast instead.
+        timeout-minutes: 10
         shell: bash
         run: >-
           env -u PI_PACKAGE_DIR -u PI_SUBAGENTS_PI_CODING_AGENT_PACKAGE_ROOT -u JITI_ALIAS

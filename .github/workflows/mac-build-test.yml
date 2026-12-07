@@ -123,6 +123,8 @@ jobs:
         run: npm run distro:seed
 
       - name: Test the seeded permission stack
+        # Takes seconds; a leaked handle must fail fast, not hold the job.
+        timeout-minutes: 10
         run: >-
           env -u PI_PACKAGE_DIR -u PI_SUBAGENTS_PI_CODING_AGENT_PACKAGE_ROOT -u JITI_ALIAS
           node --experimental-strip-types --test
