@@ -96,9 +96,24 @@ test("distro release verifies the staged HTTP homepage on every platform before 
 
 test("overwrite installs remove generated Next payload as well as stale dependencies", async () => {
   const hooks = await readFile(new URL("../src-tauri/installer-hooks.nsh", import.meta.url), "utf8");
-  assert.ok(hooks.includes('RMDir /r "$INSTDIR\\resources\\server\\.next-desktop"'));
-  assert.ok(hooks.includes('RMDir /r "$INSTDIR\\resources\\server\\node_modules"'));
+  const macroStart = hooks.indexOf("!macro NSIS_HOOK_PREINSTALL");
+  assert.ok(macroStart >= 0, "NSIS_HOOK_PREINSTALL macro must exist");
+  const preinstall = hooks.slice(macroStart);
+
+  const checkApp = preinstall.indexOf('!insertmacro CheckIfAppIsRunning "$INSTDIR\\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"');
+  const stopNode = preinstall.indexOf('!insertmacro StopBundledProcess "$INSTDIR\\resources\\node\\node.exe"');
+  const stopPi = preinstall.indexOf('!insertmacro StopBundledProcess "$INSTDIR\\resources\\pi\\pi.exe"');
+  const rmNodeModules = preinstall.indexOf('RMDir /r "$INSTDIR\\resources\\server\\node_modules"');
+  const rmNext = preinstall.indexOf('RMDir /r "$INSTDIR\\resources\\server\\.next-desktop"');
+
+  assert.ok(checkApp >= 0, "PREINSTALL must stop the main app before deleting payload");
+  assert.ok(stopNode > checkApp, "bundled node.exe must be stopped only after CheckIfAppIsRunning succeeds");
+  assert.ok(stopPi > checkApp, "bundled pi.exe must be stopped only after CheckIfAppIsRunning succeeds");
+  assert.ok(rmNodeModules > stopNode && rmNodeModules > stopPi, "node_modules must only be removed after bundled processes stop");
+  assert.ok(rmNext > rmNodeModules, "generated Next payload must be removed after stopping processes");
   assert.doesNotMatch(hooks, /RMDir.*(?:sessions|\.pi\\agent)/);
+  assert.doesNotMatch(hooks, /taskkill.*\/IM\s+node\.exe/i, "must target only $INSTDIR's own node.exe via Restart Manager");
+
   const prepare = await readFile(new URL("./prepare-desktop.mjs", import.meta.url), "utf8");
   assert.match(prepare, /await rm\(join\(serverResourcesDir, "\.next-desktop", "server", "route-cache"\), \{ recursive: true, force: true \}\)/);
 });

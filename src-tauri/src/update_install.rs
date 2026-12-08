@@ -38,6 +38,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+#[cfg(any(windows, test))]
+use tauri::Manager;
 use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
 use url::Url;
@@ -980,25 +982,37 @@ async fn find_update<R: Runtime>(
         }
 
         let recorder = Arc::clone(&probe);
-        let updater = builder
-            .version_comparator(move |current, release| {
-                let newer = release.version > current;
-                if let Ok(mut probe) = recorder.lock() {
-                    *probe = Some(ManifestProbe {
-                        version: release.version.to_string(),
-                        newer,
-                    });
-                }
-                // Accept every manifest: the comparison above is what decides,
-                // so a "not newer" answer still yields the release version
-                // instead of the plugin's indistinguishable `None`.
-                true
-            })
-            .build()
-            .map_err(|error| {
-                UpdateFailure::new(failure_kind(&error), error.to_string())
-                    .with_hosts(attempted.clone())
-            })?;
+        builder = builder.version_comparator(move |current, release| {
+            let newer = release.version > current;
+            if let Ok(mut probe) = recorder.lock() {
+                *probe = Some(ManifestProbe {
+                    version: release.version.to_string(),
+                    newer,
+                });
+            }
+            // Accept every manifest: the comparison above is what decides,
+            // so a "not newer" answer still yields the release version
+            // instead of the plugin's indistinguishable `None`.
+            true
+        });
+
+        #[cfg(windows)]
+        {
+            // On Windows `Update::install()` launches the NSIS installer and
+            // exits via `std::process::exit(0)`, bypassing `RunEvent::Exit`.
+            // Stop the bundled Node server (and its child tree) synchronously
+            // right before the installer is launched so old handles under
+            // `$INSTDIR\resources` are gone before NSIS clears/writes files.
+            let exit_app = app.clone();
+            builder = builder.on_before_exit(move || {
+                cleanup_before_update_exit(&exit_app);
+            });
+        }
+
+        let updater = builder.build().map_err(|error| {
+            UpdateFailure::new(failure_kind(&error), error.to_string())
+                .with_hosts(attempted.clone())
+        })?;
 
         match updater.check().await {
             Ok(Some(update)) => {
@@ -1282,6 +1296,18 @@ pub async fn install_available_update<R: Runtime>(
     let result = run_install(&app, &route, relay.as_ref(), &channel).await;
     INSTALLING.store(false, Ordering::SeqCst);
     result
+}
+
+/// Stop the bundled Node server (and its child process tree) before the
+/// Windows updater launches the NSIS installer and calls `std::process::exit(0)`,
+/// then run Tauri's default `cleanup_before_exit()` that our `on_before_exit`
+/// hook replaced.
+#[cfg(any(windows, test))]
+fn cleanup_before_update_exit<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(server) = app.try_state::<crate::shell::DesktopServer>() {
+        server.stop();
+    }
+    app.cleanup_before_exit();
 }
 
 async fn run_install<R: Runtime>(
@@ -2310,5 +2336,68 @@ mod install_behavior_tests {
         let header = relay_authorization(&UpdateRoute::Lw, Some(&credential)).expect("relay header");
         assert_eq!(header, "Bearer sk-lw-header");
         assert!(relay_authorization(&UpdateRoute::Lw, None).is_none());
+    }
+
+    #[test]
+    fn cleanup_before_update_exit_stops_managed_desktop_server() {
+        use tauri::Manager as _;
+
+        let app = mock_app();
+
+        #[cfg(unix)]
+        let child = {
+            use std::os::unix::process::CommandExt as _;
+            std::process::Command::new("sleep")
+                .arg("30")
+                .process_group(0)
+                .spawn()
+                .expect("spawn dummy server")
+        };
+
+        #[cfg(windows)]
+        let child = {
+            use std::os::windows::process::CommandExt as _;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            std::process::Command::new("cmd.exe")
+                .args(["/C", "ping -n 30 127.0.0.1 >nul"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .expect("spawn dummy server")
+        };
+
+        let pid = child.id();
+        app.manage(crate::shell::DesktopServer::running(child));
+
+        cleanup_before_update_exit(app.handle());
+
+        // `DesktopServer::stop()` takes the child out of state and terminates
+        // its process tree. On Windows `stop()` waits synchronously; on Unix
+        // the reaper thread finishes shortly after SIGTERM.
+        assert!(
+            app.state::<crate::shell::DesktopServer>()
+                .try_wait_child()
+                .expect("try_wait_child")
+                .is_none(),
+            "DesktopServer should no longer hold a live child after cleanup"
+        );
+
+        #[cfg(unix)]
+        {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut gone = false;
+            while Instant::now() < deadline {
+                let alive = unsafe { libc::kill(pid as i32, 0) == 0 };
+                if !alive {
+                    gone = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert!(gone, "dummy server process {pid} should have exited");
+        }
+        #[cfg(windows)]
+        {
+            let _ = pid;
+        }
     }
 }
