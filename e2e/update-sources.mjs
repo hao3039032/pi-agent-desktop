@@ -143,10 +143,77 @@ try {
       assert.equal(await checksFor(page, 'direct'), 1);
       assert.equal(await checksFor(page, 'lw'), 0, 'a switch must not re-check the old route');
       assert.match(await page.locator('.settings-update-card').textContent(), /v0\.8\.708/);
-      // The install button appears only because the shell said "available".
+      // The install button appears only because the shell said "available", and
+      // is the only button in the card's action area (no separate recheck button).
+      const sideButtons = page.locator('.settings-update-side button');
+      assert.equal(await sideButtons.count(), 1, 'the card must render only the install button when an update is available');
       const install = page.getByRole('button', { name: '更新', exact: true });
       await install.waitFor();
       assert.equal(await page.evaluate(() => window.__updateSourcesFixture.calls.some((call) => call.command === 'install_available_update')), false);
+
+      // 2b. Clicking the update button keeps it visible (disabled) and shows
+      //     every progress phase (preparing -> downloading -> percent ->
+      //     installing) at full readable opacity, locks the route picker, and
+      //     restores the enabled button cleanly if the install fails.
+      await install.click();
+      const busyButton = page.locator('.settings-update-side button').first();
+      await page.getByRole('button', { name: '正在准备更新…', exact: true }).waitFor();
+      assert.equal(await busyButton.isDisabled(), true, 'update button must be disabled while preparing');
+      assert.equal(await select.isDisabled(), true, 'route picker must lock while installing');
+      assert.equal(
+        await busyButton.evaluate((el) => getComputedStyle(el).opacity),
+        '1',
+        'progress button must stay at full opacity so download percentage remains readable',
+      );
+      await page.waitForFunction(() => window.__updateSourcesFixture.activeListeners === 1);
+      assert.equal(await page.evaluate(() => window.__updateSourcesFixture.busyChanges.at(-1)), true);
+      assert.equal(
+        await page.evaluate(() => window.__updateSourcesFixture.calls.some((call) => call.command === 'install_available_update' && call.args?.source === 'direct')),
+        true,
+      );
+
+      await page.evaluate(() => window.__emitUpdateProgress({
+        phase: 'downloading',
+        sourceHost: 'gh-proxy.com',
+        downloadedBytes: 0,
+        targetVersion: '0.8.708',
+      }));
+      await page.getByRole('button', { name: '正在下载…', exact: true }).waitFor();
+      assert.equal(await busyButton.isDisabled(), true);
+      assert.match(await busyButton.getAttribute('title') ?? '', /gh-proxy\.com/);
+
+      await page.evaluate(() => window.__emitUpdateProgress({
+        phase: 'downloading',
+        sourceHost: 'gh-proxy.com',
+        downloadedBytes: 42,
+        totalBytes: 100,
+        targetVersion: '0.8.708',
+      }));
+      await page.getByRole('button', { name: '正在下载 42%', exact: true }).waitFor();
+      assert.equal(await busyButton.isDisabled(), true);
+
+      await page.evaluate(() => window.__emitUpdateProgress({
+        phase: 'installing',
+        sourceHost: 'gh-proxy.com',
+        downloadedBytes: 100,
+        targetVersion: '0.8.708',
+      }));
+      await page.getByRole('button', { name: '正在安装并重启…', exact: true }).waitFor();
+      assert.equal(await busyButton.isDisabled(), true);
+
+      await page.evaluate(() => window.__settleInstall({
+        error: {
+          kind: 'transport',
+          message: 'network lost',
+          attemptedHosts: ['github.com'],
+        },
+      }));
+      await page.getByRole('button', { name: '更新', exact: true }).waitFor();
+      assert.equal(await busyButton.isDisabled(), false, 'failed install must restore the update button');
+      assert.equal(await select.isDisabled(), false, 'failed install must unlock the route picker');
+      await page.getByRole('alert').filter({ hasText: /github\.com/ }).waitFor();
+      assert.equal(await page.evaluate(() => window.__updateSourcesFixture.activeListeners), 0, 'progress listener must unlisten after failure');
+      assert.equal(await page.evaluate(() => window.__updateSourcesFixture.busyChanges.at(-1)), false);
 
       // 3. A slow answer for the route the user left cannot overwrite the new
       //    route's verdict.
@@ -201,15 +268,10 @@ try {
       await page.getByText(/The saved LW service address is not this build's relay origin/).waitFor();
       assert.match(await select.textContent(), /LW 中转/);
       assert.equal(await page.evaluate(() => window.__updateSourcesFixture.calls.some((call) => call.command === 'install_available_update')), false);
-      // The check/retry control is present and re-checks on demand.
-      const retry = page.getByRole('button', { name: '重新检查', exact: true });
-      await retry.waitFor();
-      const failures = await checksFor(page, 'lw');
-      await retry.click();
-      await page.waitForFunction(
-        (count) => window.__updateSourcesFixture.calls.filter((call) => call.command === 'check_available_update').length > count,
-        failures,
-      );
+      // No recheck control (the card's second button was removed): a failed
+      // verdict stays until the route changes or the service is saved again,
+      // and the action area offers no button to press.
+      assert.equal(await page.locator('.settings-update-side button').count(), 0, 'a failed check must not render a recheck or install button');
 
       // 6. An LW route the server says cannot authenticate is disabled, the
       //    saved choice stays (no rerouting), the reason is shown, and the
@@ -221,7 +283,7 @@ try {
       await page.getByText(/已保存的 LW Key 缺失或不是字面量 Key/).waitFor();
       assert.match(await select.textContent(), /LW 中转/);
       assert.equal(await checksFor(page, 'lw'), 0, 'a known-unusable lw route must not be sent to the shell');
-      // The option is disabled in the picker, and the check button is held.
+      // The picker disables the unusable option, and the card offers no button.
       await select.click();
       await page.getByRole('listbox').waitFor();
       assert.equal(
@@ -233,7 +295,7 @@ try {
       // the notice that explains it are both on screen here.
       await page.getByRole('listbox').screenshot({ path: `${outDir}/update-sources-menu-disabled-${theme}-${width}.png` });
       await page.keyboard.press('Escape');
-      assert.equal(await page.getByRole('button', { name: '重新检查', exact: true }).isDisabled(), true);
+      assert.equal(await page.locator('.settings-update-side button').count(), 0, 'a held LW route offers neither a recheck nor an install button');
       // Saving the configuration again (a usable key) brings the check back.
       await page.evaluate(() => { window.__updateSourcesFixture.availability = { available: true }; });
       await page.evaluate(() => window.__notifyServiceSaved());
@@ -319,7 +381,7 @@ try {
   }
 
   await writeFile(`${outDir}/update-sources.json`, `${JSON.stringify({ results, palettes }, null, 2)}\n`);
-  console.log('PASS: update sources — browser/no-key fallback success, upstream error and HTTP error settle loading; real dark/light palettes (data-theme, .dark, distinct computed colours), LW label, native-only version/verdict, check per route, stale answer dropped, service-save invalidation, unavailable LW disabled with its reason and no shell call, credentials wording, retry; card and open app-menu screenshots for both themes at 1280/390.');
+  console.log('PASS: update sources — browser/no-key fallback success, upstream error and HTTP error settle loading; real dark/light palettes (data-theme, .dark, distinct computed colours), LW label, native-only version/verdict, check per route, install download progress display (preparing/downloading/percent/installing/error reset at full opacity), stale answer dropped, service-save invalidation, unavailable LW disabled with its reason and no shell call, credentials wording, no recheck button; card and open app-menu screenshots for both themes at 1280/390.');
 } finally {
   await browser.close();
   await new Promise((resolve) => server.close(resolve));

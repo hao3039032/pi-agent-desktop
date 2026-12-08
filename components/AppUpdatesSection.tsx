@@ -482,12 +482,6 @@ export function AppUpdatesSection({ onBusyChange }: Props) {
     setPref(APP_PREF_KEYS.updateDownloadSource, next);
   };
 
-  const recheck = () => {
-    checkRequest.current += 1;
-    setUpgradeError(null);
-    setCheckAttempt((attempt) => attempt + 1);
-  };
-
   return (
     <section className="settings-general-section settings-updates">
       <h3 className="settings-general-heading">{t("appSettings.updatesSection")}</h3>
@@ -525,21 +519,13 @@ export function AppUpdatesSection({ onBusyChange }: Props) {
         </dl>
         <div className="settings-update-side">
           <span className="settings-update-status" role="status">{statusText}</span>
-          {nativeChecks && (
-            <ConfigButton
-              variant="secondary"
-              size="small"
-              disabled={Boolean(upgradeProgress) || nativeCheck.status === "checking" || lwBlocked}
-              onClick={recheck}
-            >
-              {nativeCheck.status === "checking"
-                ? t("appSettings.checkingUpdates")
-                : t("appSettings.updateCheckAgain")}
-            </ConfigButton>
-          )}
-          {canUpgrade && (
+          {/* The button is the progress display: it stays rendered (disabled)
+              while an install runs, or the download percentage would never be
+              seen. It still only ever appears where an install can start. */}
+          {(canUpgrade || upgradeProgress) && (
             <ConfigButton
               variant="primary"
+              disabled={!canUpgrade}
               title={downloadSource ? t("appSettings.updateSource", { host: downloadSource }) : undefined}
               onClick={() => void handleUpgrade()}
             >

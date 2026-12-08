@@ -909,6 +909,17 @@
   text-align: right;
 }
 
+/* While an update downloads or installs, the primary button is disabled and is
+   the only progress display ("Downloading 42%"). Upstream's .config-button:disabled
+   dims it to 0.5 opacity (~2–3:1 contrast); keep full opacity with muted neutral
+   surface tokens so progress remains readable in both themes. */
+.settings-update-side .config-button:disabled {
+  border-color: var(--border);
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  opacity: 1;
+}
+
 .settings-updates-note {
   margin: 8px 0 0;
   color: var(--text-dim);

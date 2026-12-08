@@ -27,6 +27,8 @@ const state = {
   availability: { available: true },
   calls: [],
   fetches: [],
+  busyChanges: [],
+  activeListeners: 0,
 };
 
 window.__updateSourcesFixture = state;
@@ -71,28 +73,91 @@ window.fetch = async (input, init) => {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-if (mode !== 'browser') window.__TAURI_INTERNALS__ = {
-  invoke: async (command, args) => {
-    state.calls.push({ command, args });
-    if (command === 'get_desktop_api_token') return 't'.repeat(48);
-    // The real theme hook mirrors the resolved palette into the shell's config.
-    if (command === 'set_ui_theme') return null;
-    if (command === 'list_update_sources') return state.sources;
-    if (command === 'check_available_update') {
-      const answer = state.checks[args?.source] ?? { status: 'upToDate', currentVersion: '0.8.707' };
-      if (answer.delay) await sleep(answer.delay);
-      if (answer.failure) throw answer.failure;
-      return {
-        status: answer.status,
-        currentVersion: answer.currentVersion,
-        ...(answer.latestVersion ? { latestVersion: answer.latestVersion } : {}),
-        ...(args?.source === 'lw' ? { sourceHost: 'ai-new-api.91prize.com' } : {}),
-      };
-    }
-    // Installing is never exercised here: it would replace the app on disk.
-    throw new Error(`fixture shell refuses ${command}`);
-  },
+const callbacks = new Map();
+const listeners = new Map();
+let nextCallbackId = 1;
+let nextEventId = 1;
+let pendingInstall = null;
+
+window.__emitUpdateProgress = (payload) => {
+  for (const entry of listeners.values()) {
+    if (entry.event !== 'pi-update-progress') continue;
+    const cb = callbacks.get(entry.handler);
+    if (cb) cb({ event: entry.event, id: entry.id, payload });
+  }
 };
+
+window.__settleInstall = (result) => {
+  const pending = pendingInstall;
+  if (!pending) throw new Error('no pending install_available_update call');
+  pendingInstall = null;
+  if (result?.error) pending.reject(result.error);
+  else pending.resolve(result?.outcome ?? { installed: false });
+};
+
+if (mode !== 'browser') {
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener: (_event, eventId) => {
+      const entry = listeners.get(eventId);
+      if (entry) {
+        callbacks.delete(entry.handler);
+        listeners.delete(eventId);
+        state.activeListeners = listeners.size;
+      }
+    },
+  };
+  window.__TAURI_INTERNALS__ = {
+    transformCallback: (callback, once = false) => {
+      const id = nextCallbackId++;
+      callbacks.set(id, (value) => {
+        if (once) callbacks.delete(id);
+        callback(value);
+      });
+      return id;
+    },
+    invoke: async (command, args) => {
+      state.calls.push({ command, args });
+      if (command === 'get_desktop_api_token') return 't'.repeat(48);
+      // The real theme hook mirrors the resolved palette into the shell's config.
+      if (command === 'set_ui_theme') return null;
+      if (command === 'list_update_sources') return state.sources;
+      if (command === 'plugin:event|listen') {
+        const id = nextEventId++;
+        listeners.set(id, { id, event: args?.event, handler: args?.handler });
+        state.activeListeners = listeners.size;
+        return id;
+      }
+      if (command === 'plugin:event|unlisten') {
+        const entry = listeners.get(args?.eventId);
+        if (entry) {
+          callbacks.delete(entry.handler);
+          listeners.delete(args?.eventId);
+          state.activeListeners = listeners.size;
+        }
+        return null;
+      }
+      if (command === 'check_available_update') {
+        const answer = state.checks[args?.source] ?? { status: 'upToDate', currentVersion: '0.8.707' };
+        if (answer.delay) await sleep(answer.delay);
+        if (answer.failure) throw answer.failure;
+        return {
+          status: answer.status,
+          currentVersion: answer.currentVersion,
+          ...(answer.latestVersion ? { latestVersion: answer.latestVersion } : {}),
+          ...(args?.source === 'lw' ? { sourceHost: 'ai-new-api.91prize.com' } : {}),
+        };
+      }
+      if (command === 'install_available_update') {
+        // Stubbed install: nothing is downloaded or written to disk; the test
+        // drives progress events and settles the promise explicitly.
+        return new Promise((resolve, reject) => {
+          pendingInstall = { resolve, reject };
+        });
+      }
+      throw new Error(`fixture shell refuses ${command}`);
+    },
+  };
+}
 
 function Harness() {
   // The app's real theme mechanism: it reads the stored preference, applies
@@ -106,7 +171,7 @@ function Harness() {
   return (
     <I18nProvider>
       <div style={{ padding: 20, maxWidth: 620, margin: 'auto' }}>
-        <AppUpdatesSection />
+        <AppUpdatesSection onBusyChange={(busy) => state.busyChanges.push(busy)} />
       </div>
     </I18nProvider>
   );

@@ -81,7 +81,6 @@ test("every route word exists in all three locales", () => {
     "appSettings.updateRouteLwApiKey",
     "appSettings.updateRouteLwUnreadable",
     "appSettings.checkingUpdates",
-    "appSettings.updateCheckAgain",
   ]) {
     const occurrences = locales.split(`"${key}"`).length - 1;
     assert.equal(occurrences, 3, `${key} must exist in en, zh-CN and zh-TW`);
@@ -108,8 +107,23 @@ test("the packaged app's verdict comes from the shell's check over the chosen ro
   // button for a route the card just disabled.
   assert.match(section, /&& nativeChecks && routeReady && !lwBlocked/);
   // A browser (or a build with no updater key) keeps the read-only information
-  // and is offered no install button.
-  assert.match(section, /\{canUpgrade && \(/);
+  // and is offered no install button: `upgradeProgress` can only be armed from
+  // that button, so the gate below never shows one there. While an install
+  // runs the button must stay rendered (disabled) — it is where the download
+  // percentage is shown; gating it on `canUpgrade` alone hid the progress.
+  assert.match(section, /\{\(canUpgrade \|\| upgradeProgress\) && \(/);
+  const installStart = section.indexOf("{(canUpgrade || upgradeProgress) && (");
+  assert.ok(installStart >= 0, "install button guard must exist");
+  const installTail = section.slice(installStart);
+  const installEnd = installTail.indexOf("</ConfigButton>");
+  assert.ok(installEnd > 0, "install button closing tag must exist");
+  const installButton = installTail.slice(0, installEnd);
+  assert.match(installButton, /disabled=\{!canUpgrade\}/);
+  assert.match(installButton, /\{upgradeLabel\}/);
+  // No recheck control, like upstream's card: the card carries the status
+  // line and the install button only. A failed check is retried by switching
+  // the route or by re-opening Settings, never by a second button here.
+  assert.doesNotMatch(section, /updateCheckAgain|const recheck = |onClick=\{recheck\}/);
 });
 
 test("the server's release metadata is read only where the shell cannot answer", () => {
@@ -153,16 +167,11 @@ test("a stale check cannot overwrite a newer one, and a route switch drops the o
     effect.indexOf('setNativeCheck({ status: "checking" })') < effect.indexOf("checkDesktopUpdate("),
     "the card must clear the old verdict before asking",
   );
-  // A route change and a retry both arm the next request id immediately, so an
-  // answer already in flight cannot land on the new route's card.
+  // A route change arms the next request id immediately, so an answer already
+  // in flight cannot land on the new route's card.
   const change = section.slice(section.indexOf("const handleRouteChange"));
   assert.ok(change.indexOf("checkRequest.current += 1") < change.indexOf("setPref("));
   assert.match(change, /setUpgradeError\(null\)/);
-  const recheck = section.slice(section.indexOf("const recheck ="));
-  assert.ok(recheck.indexOf("checkRequest.current += 1") < recheck.indexOf("setCheckAttempt("));
-  assert.match(recheck, /setUpgradeError\(null\)/);
-  assert.match(section, /const recheck = \(\) =>/);
-  assert.match(section, /appSettings\.updateCheckAgain/);
   // An unmount drops the answer too: every promise callback checks `cancelled`.
   assert.match(section, /let cancelled = false;/);
   assert.match(section, /if \(cancelled \|\| checkRequest\.current !== requestId\) return;/);
@@ -207,7 +216,9 @@ test("a known-unusable LW route is not checked, and the saved choice is never re
     /if \(!routeReady\) \{\s*\n\s*\/\/[^\n]*\n(\s*\/\/[^\n]*\n)*\s*setNativeCheck\(\{ status: "idle" \}\);/,
   );
   assert.match(section, /lwBlocked \? t\("appSettings\.updateRouteUnavailable"\)/);
-  assert.match(section, /disabled=\{Boolean\(upgradeProgress\) \|\| nativeCheck\.status === "checking" \|\| lwBlocked\}/);
+  // With the LW route held there is no install button to press either:
+  // `canUpgrade` requires `!lwBlocked` regardless of line wrapping.
+  assert.match(section, /const canUpgrade =[\s\S]*?!lwBlocked/);
   assert.match(section, /const lwReasonText = !lwUnavailable/);
 });
 
