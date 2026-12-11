@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { createHash } from "node:crypto";
 import test from "node:test";
 
 const root = process.cwd();
@@ -19,22 +18,12 @@ test("no local Rust build output is tracked, while source trees remain eligible"
   // A clean clone has no cache; this test runs identically there.
 });
 
-test("upstream icon replacements are intact, self-contained PNGs", () => {
-  // Content hashes only: git hash-object is a pure content hash, and the
-  // sha256/size/magic values are literals, so neither an upstream blob object
-  // nor a remote ref has to exist for this guard to run.
-  const expected = new Map([
-    ["demo/public/icons/apple-touch-icon.png", { blob: "44b1f2e8396595355d54a0b11a8df8fb6ac5fc55", sha256: "5d5ae770b8619f8e8fb761101aa8d86e65420bb7c0b1714c88f2778fa1e80e01", size: 10161 }],
-    ["demo/public/icons/icon-192.png", { blob: "11374f5791e23b8e60d84579fef76e1b6483ffc7", sha256: "e532accc7a757295cd31130745d002334c99504196f9aba75711a56f7d7396ad", size: 11061 }],
-    ["demo/public/icons/icon-512.png", { blob: "dfc970b69c3ffe76ca8478059d37bcd83c9f21ac", sha256: "3a296a0be4c82af02cd88e1b285bb4e7115dfb1645b9bdd7d69b11d4eeb12462", size: 51091 }],
-  ]);
-  for (const [path, { blob, sha256, size }] of expected) {
-    const bytes = readFileSync(join(root, path));
-    assert.equal(statSync(join(root, path)).size, size, `${path} is the complete ${size}-byte file`);
-    assert.deepEqual([...bytes.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10], `${path} is a PNG`);
-    assert.equal(git("hash-object", path).trim(), blob, `${path} retains upstream's complete blob`);
-    assert.equal(createHash("sha256").update(bytes).digest("hex"), sha256, `${path} matches upstream bytes`);
-  }
+test("the upstream demo site stays deleted", () => {
+  // Upstream deleted demo/ with the modules this fork never wired in (abcwyc v0.9.1); its
+  // icons, which this guard once kept byte-identical, went with it. scripts/deleted-upstream-files.test.mjs
+  // lists the rest.
+  assert.equal(git("ls-files", "demo/**").trim(), "", "a merge brought the demo site back; delete it again");
+  assert.equal(existsSync(join(root, "demo")), false, "no untracked demo copy either");
 });
 
 test("the bundled pi-web pin agrees with the packaged pi-web version", () => {

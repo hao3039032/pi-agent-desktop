@@ -19,8 +19,9 @@
  * it is, and a later delete completes it.
  */
 
-import { readdirSync, readFileSync, unlinkSync, writeFileSync } from "fs";
+import { readdirSync, readFileSync, unlinkSync } from "fs";
 import { dirname, join } from "path";
+import { replaceFileAtomicSync } from "./atomic-file";
 import { abortSubagent, getRpcSession, getRpcSessionInfos, getRunningRpcSessionIds } from "./rpc-manager";
 import {
   invalidateSessionListCache,
@@ -296,7 +297,8 @@ export async function deleteSessions(
                 break;
               }
             }
-            writeFileSync(childPath, lines.join("\n"));
+            // Atomic: a process killed mid-write must not leave the child truncated.
+            replaceFileAtomicSync(childPath, lines.join("\n"));
           } catch { /* skip malformed */ }
         }
       } catch { /* skip if dir unreadable */ }

@@ -3,6 +3,7 @@ import { build } from "esbuild";
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { chromium } from "playwright";
+import { adaptLwPage } from "./lw-setup-gate.mjs";
 
 const out = "test-results/long-paste";
 await mkdir(out, { recursive: true });
@@ -22,6 +23,8 @@ try {
   // asserts the English copy, so pin the locale before the app reads it.
   await page.addInitScript(() => localStorage.setItem("pi-locale", "en"));
   const errors = []; page.on("pageerror", (error) => errors.push(error.message));
+  // LW: this fork defaults to zh-CN and shows the service setup gate on a fresh profile.
+  await adaptLwPage(page);
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   const composer = page.locator("textarea").first();
   await composer.waitFor();

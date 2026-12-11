@@ -68,6 +68,16 @@ Coverage:
   collapse/expand draft preservation, countdown display, and server-side expiry.
 - The MCP manager renders configured servers in a master-detail layout and
   never shows credential-bearing HTTP query strings.
+- The send path end to end (`e2e/send-reply.mjs`, last in `run.mjs`): a prompt
+  through `POST /api/agent/new`, pi running it in the server on pi-ai's faux
+  provider (installed as a global extension for this check only), the reply
+  streamed over SSE into the page, a second prompt typed into the composer, and
+  after a reload the page and the session file holding both exchanges once.
+  This is the check to keep green when the session runtime or the event stream
+  changes.
+- Component fixtures bundled with esbuild: conversation find
+  (`conversation-find.mjs`), long paste (`long-paste.mjs`) and user image display
+  (`user-image-display.mjs`).
 
 - A chat card's written-file row opens the side panel on that turn's change:
   unified/split layouts, wrap, Source versus the captured history, detected and
@@ -83,7 +93,8 @@ Both run against a fixture bundle without the dev server. Set
 `E2E_BROWSER_EXECUTABLE=/path/to/chrome` to use a system Chrome with a
 throwaway profile when Playwright's own browser is not installed.
 
-Model prompts, live model streaming, and agent execution are outside this suite.
+Real providers and network model traffic are outside this suite; the faux
+provider answers every call with a fixed reply.
 Failures save a screenshot, Playwright trace, and server log under
 `test-results/e2e/`; CI uploads that directory. Open a trace with
 `npx playwright show-trace test-results/e2e/trace.zip`.

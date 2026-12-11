@@ -145,7 +145,7 @@ async function allowOutsideLink(linkPath: string, target: string): Promise<void>
   if (!res.ok) throw await responseError(res, "Failed to allow the linked folder");
 }
 
-async function fetchGitStatus(cwd: string, signal?: AbortSignal): Promise<GitStatusResponse> {
+async function fetchGitStatus(cwd: string, signal: AbortSignal): Promise<GitStatusResponse> {
   const params = new URLSearchParams({ cwd });
   const res = await fetch(`/api/git/status?${params.toString()}`, { signal });
   if (!res.ok) throw new Error(`Failed to load Git status (HTTP ${res.status})`);

@@ -22,7 +22,7 @@ import { injectSandboxedHtmlPolyfill } from "@/lib/html-sandbox-polyfill";
 import { HIDDEN_PAGE_GRACE_MS, usePageHiddenFor } from "@/hooks/usePageHidden";
 import { DelimitedTable } from "./DelimitedTable";
 import { isDelimitedTablePath } from "@/lib/delimited-table";
-import { parsePdfPageFragment, resolveLocalFileHref, shouldOpenLocalFileInApp } from "@/lib/file-links";
+import { resolveLocalFileHref, resolveLocalFileLink, shouldOpenLocalFileInApp, type FileLineRange, type FileLinkTarget } from "@/lib/file-links";
 import { parseFrontmatter } from "@/lib/frontmatter";
 import { markdownPreviewRehypePlugins, markdownPreviewRemarkPlugins, markdownUrlTransform, normalizeDisplayMath } from "@/lib/markdown";
 import { CodeBlock, MermaidBlock } from "./MermaidBlock";
@@ -54,7 +54,7 @@ interface Props {
   filePath: string;
   cwd?: string;
   sourceSessionId?: string | null;
-  onOpenFile?: (filePath: string, page?: number, options?: { modeHint?: "preview" }) => void;
+  onOpenFile?: (filePath: string, target?: FileLinkTarget, options?: { modeHint?: "preview" }) => void;
   onMentionLines?: (relativePath: string, startLine: number, endLine: number) => void;
   /** Insert this file's relative path into the chat input (@ mention). */
   onAtMention?: (relativePath: string, isDir: boolean) => void;
@@ -62,6 +62,8 @@ interface Props {
   initialDisplayMode?: DisplayMode;
   /** PDF page to open on first render (`#page=N` from a markdown link). */
   initialPage?: number;
+  /** Source lines to show and mark on first render (`:42`, `:10-20` from a link). */
+  initialLines?: FileLineRange;
   initialState?: FileViewerState;
   onStateChange?: (state: FileViewerState) => void;
   watchEnabled?: boolean;
@@ -124,7 +126,35 @@ const FILE_PINNED_LINE_NUMBER_STYLE: CSSProperties = {
 
 type SourceCodeRendererProps = Parameters<NonNullable<SyntaxHighlighterProps["renderer"]>>[0] & {
   wrapLines: boolean;
+  targetLines?: FileLineRange;
 };
+
+/** The class of a source row: a row among the lines a link pointed at is marked. */
+function sourceLineClassName(lineNumber: number, targetLines: FileLineRange | undefined): string {
+  return targetLines && lineNumber >= targetLines.start && lineNumber <= targetLines.end
+    ? "file-source-line is-link-target"
+    : "file-source-line";
+}
+
+/**
+ * Scroll the viewer's own box to a link's lines: a range that fits is centred,
+ * a longer one starts a line below the top. Never `scrollIntoView()`, which
+ * also scrolls the panel's `overflow: hidden` ancestors. False while the first
+ * line is not rendered (not loaded yet, or past the end of the file).
+ */
+function scrollToSourceLines(content: HTMLElement, lines: FileLineRange): boolean {
+  const row = (line: number) => content.querySelector<HTMLElement>(`.file-source-line[data-line-number="${line}"]`);
+  const first = row(lines.start);
+  if (!first) return false;
+  const last = row(lines.end) ?? first;
+  const box = content.getBoundingClientRect();
+  const top = first.getBoundingClientRect().top - box.top + content.scrollTop;
+  const height = last.getBoundingClientRect().bottom - box.top + content.scrollTop - top;
+  const room = content.clientHeight;
+  content.scrollTop = Math.max(0, height <= room ? top - (room - height) / 2 : top - first.offsetHeight);
+  content.scrollLeft = 0;
+  return true;
+}
 
 interface SelectedLineRange {
   startLine: number;
@@ -198,7 +228,7 @@ function getSelectedSourceLineRange(root: HTMLElement, selection: Selection | nu
   return { startLine, endLine };
 }
 
-function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines }: SourceCodeRendererProps) {
+function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines, targetLines }: SourceCodeRendererProps) {
   return rows.map((row, lineIndex) => {
     const children = row.children ?? [];
     const firstChildClasses = children[0]?.properties?.className;
@@ -209,7 +239,7 @@ function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines }: So
 
     return (
       <span
-        className="file-source-line"
+        className={sourceLineClassName(lineIndex + 1, targetLines)}
         data-line-number={lineIndex + 1}
         key={`source-line-${lineIndex}`}
         style={{ display: "flex", minWidth: "100%" }}
@@ -1348,6 +1378,7 @@ export function FileViewer({
   initialDisplayMode,
   initialState,
   initialPage,
+  initialLines,
   onStateChange,
   watchEnabled: watchRequested = true,
   changeIntent,
@@ -1362,7 +1393,7 @@ export function FileViewer({
   // one step away: the change view's "current file" entry opens the media
   // preview for that same tab, and a change row brings the change back.
   if (changeIntent && !(initialDisplayMode === "preview" && (isImagePath(filePath) || isAudioPath(filePath) || isVideoPath(filePath) || isDocumentPreviewPath(filePath)))) {
-    return <TextFileViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onOpenFile={onOpenFile} onMentionLines={onMentionLines} onAtMention={onAtMention} gitRefreshKey={gitRefreshKey} initialDisplayMode={initialDisplayMode} initialState={initialState} onStateChange={onStateChange} watchEnabled={watchEnabled} changeIntent={changeIntent} />;
+    return <TextFileViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onOpenFile={onOpenFile} onMentionLines={onMentionLines} onAtMention={onAtMention} gitRefreshKey={gitRefreshKey} initialDisplayMode={initialDisplayMode} initialLines={initialLines} initialState={initialState} onStateChange={onStateChange} watchEnabled={watchEnabled} changeIntent={changeIntent} />;
   }
   if (isImagePath(filePath)) {
     return <ImageViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} watchEnabled={watchEnabled} />;
@@ -1376,7 +1407,7 @@ export function FileViewer({
   if (isDocumentPreviewPath(filePath)) {
     return <DocumentViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} initialPage={initialPage} watchEnabled={watchEnabled} />;
   }
-  return <TextFileViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onOpenFile={onOpenFile} onMentionLines={onMentionLines} onAtMention={onAtMention} gitRefreshKey={gitRefreshKey} initialDisplayMode={initialDisplayMode} initialState={initialState} onStateChange={onStateChange} watchEnabled={watchEnabled} changeIntent={changeIntent} />;
+  return <TextFileViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onOpenFile={onOpenFile} onMentionLines={onMentionLines} onAtMention={onAtMention} gitRefreshKey={gitRefreshKey} initialDisplayMode={initialDisplayMode} initialLines={initialLines} initialState={initialState} onStateChange={onStateChange} watchEnabled={watchEnabled} changeIntent={changeIntent} />;
 }
 
 function TextFileViewer({
@@ -1388,6 +1419,7 @@ function TextFileViewer({
   onAtMention,
   gitRefreshKey,
   initialDisplayMode,
+  initialLines,
   initialState,
   onStateChange,
   watchEnabled = true,
@@ -1433,6 +1465,10 @@ function TextFileViewer({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const autoDiffAppliedRef = useRef(false);
   const scrollRestorePendingRef = useRef(true);
+  // The lines a link opened this viewer at, kept for its life: the tab forgets
+  // them once the viewer reports its state, so a later remount restores the
+  // reader's own scroll instead of jumping back.
+  const [targetLines] = useState(initialLines);
   const viewerStateRef = useRef<FileViewerState>({
     displayMode: requestedInitialDisplayMode,
     wrapLines: initialWrapLines,
@@ -1779,19 +1815,19 @@ function TextFileViewer({
           },
         }}
         renderer={(rendererProps) => (
-          <SourceCodeRenderer {...rendererProps} wrapLines={wrapLines} />
+          <SourceCodeRenderer {...rendererProps} wrapLines={wrapLines} targetLines={targetLines} />
         )}
         wrapLongLines={wrapLines}
       >
         {viewerContent}
       </SyntaxHighlighter>
     ),
-    [language, viewerContent, wrapLines],
+    [language, targetLines, viewerContent, wrapLines],
   );
   const lightweightSourceLines = useMemo(
     () => useLightweightSource ? sourceLines.map((line, lineIndex) => (
       <span
-        className="file-source-line"
+        className={sourceLineClassName(lineIndex + 1, targetLines)}
         data-line-number={lineIndex + 1}
         key={`source-line-${lineIndex}`}
         style={{ display: "flex", minWidth: "100%" }}
@@ -1812,7 +1848,7 @@ function TextFileViewer({
         </span>
       </span>
     )) : null,
-    [sourceLines, useLightweightSource, wrapLines],
+    [sourceLines, targetLines, useLightweightSource, wrapLines],
   );
 
   useEffect(() => {
@@ -1877,6 +1913,14 @@ function TextFileViewer({
     const content = contentRef.current;
     if (!content) return;
 
+    if (targetLines && effectiveDisplayMode === "source" && !isBinary) {
+      if (scrollToSourceLines(content, targetLines)) {
+        scrollRestorePendingRef.current = false;
+        return;
+      }
+      if (data?.truncated) return;
+    }
+
     content.scrollTop = viewerStateRef.current.scrollTop;
     content.scrollLeft = viewerStateRef.current.scrollLeft;
     // The diff scrolls inside the library's virtualizer, a child of the pane
@@ -1918,17 +1962,29 @@ function TextFileViewer({
     scrollRestorePendingRef.current = false;
   }, [
     data?.content,
+    data?.truncated,
     displayMode,
+    effectiveDisplayMode,
     error,
     gitDiffResolved,
     hasGitDiff,
+    isBinary,
     isDeletedDiff,
     loading,
     requestedInitialDisplayMode,
     wantsChange,
     hasChangeView,
     change.loading,
+    targetLines,
   ]);
+
+  // A link to lines past the first page keeps loading until they are on screen.
+  const targetLineLoaded = !targetLines || !data?.truncated || sourceLines.length > targetLines.start;
+  useEffect(() => {
+    if (targetLineLoaded || error || !scrollRestorePendingRef.current || loadingMore || !data?.truncated) return;
+    setLoadingMore(true);
+    void fetchContent(filePath, data.nextOffset).finally(() => setLoadingMore(false));
+  }, [data, error, fetchContent, filePath, loadingMore, targetLineLoaded]);
 
   // A disk view whose content has not been asked for yet (the reader just
   // left the turn's change, whose disk requests were never made): the pane
@@ -2236,7 +2292,7 @@ function TextFileViewer({
                 a({ href, children, ...props }) {
                   delete props.node;
                   const linkedFile = onOpenFile
-                    ? resolveLocalFileHref(href, markdownDirectory, cwd ?? markdownDirectory)
+                    ? resolveLocalFileLink(href, markdownDirectory, cwd ?? markdownDirectory)
                     : null;
                   if (!linkedFile || !onOpenFile) {
                     return <a href={href} {...props}>{children}</a>;
@@ -2245,7 +2301,7 @@ function TextFileViewer({
                   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
                     if (!shouldOpenLocalFileInApp(event)) return;
                     event.preventDefault();
-                    onOpenFile(linkedFile, parsePdfPageFragment(href) ?? undefined);
+                    onOpenFile(linkedFile.path, linkedFile.target);
                   };
 
                   return <a href={href} {...props} onClick={handleClick}>{children}</a>;

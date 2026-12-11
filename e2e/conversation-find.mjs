@@ -3,6 +3,7 @@ import { build } from "esbuild";
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { chromium } from "playwright";
+import { adaptLwPage } from "./lw-setup-gate.mjs";
 
 const out = "test-results/conversation-find";
 await mkdir(out, { recursive: true });
@@ -19,6 +20,8 @@ try {
   for (const theme of ["light", "dark"]) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     const errors = []; page.on("pageerror", (error) => errors.push(error.message));
+    // LW: this fork defaults to zh-CN and shows the service setup gate on a fresh profile.
+    await adaptLwPage(page);
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.evaluate((theme) => document.documentElement.classList.toggle("dark", theme === "dark"), theme);
     const composer = page.getByRole("textbox", { name: "Composer" });

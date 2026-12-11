@@ -20,6 +20,9 @@ function harness() {
   const state = { pending: false, notices: [], forced: null, sends: 0, settled: 0, reconciles: 0 };
   const globals = {
     sessionIdRef: { current: 's1' }, sessionGenerationRef: { current: 1 }, stopRequestRef: { current: null }, bashRunningRef: { current: false }, pendingPromptSubmissionRef: { current: null },
+    endedSessionRef: { current: null }, onSessionEnded() {}, eventConnectionRef: { current: null }, deleteSessionViewSnapshot() {},
+    // Stop hands pi's recalled queue texts back to the composer (opts.chatInputRef).
+    opts: {}, setQueuedMessages() {},
     sdkAgentActiveRef: { current: true }, rpcPromptPendingRef: { current: true }, optimisticUserMessageKeyRef: { current: 'message' }, promptPreparingRef: { current: null }, setPromptPreparing() {},
     setStopPending(v) { state.pending = v; }, setForceStopTarget(v) { state.forced = v; },
     setBashRunning() {}, setPendingBash() {}, setIsCompacting() {}, setSummarizationRetry() {},
@@ -44,6 +47,19 @@ test('Stop is visibly pending, deduplicated, and failure offers an instance-boun
   assert.equal(h.state.pending, false);
   assert.match(h.state.notices[0].message, /stopFailed.*timeout/);
   assert.equal(h.state.forced.instanceId, 'instance-1');
+});
+test('Stop hands the queue texts the server recalled back to the composer and clears the local queues', async () => {
+  const h = harness(); const prepended = []; const queues = [];
+  h.globals.opts.chatInputRef = { current: { prependText(text) { prepended.push(text); } } };
+  h.globals.setQueuedMessages = (update) => queues.push(update({ steering: ['old'], followUp: [], pending: [{ id: 'p' }] }));
+  const pending = h.abort();
+  h.state.resolve({ steering: ['first', 'second'], followUp: ['third'] });
+  await pending;
+  assert.deepEqual(prepended, ['first\n\nsecond\n\nthird']);
+  // Objects made inside the vm context have another Object.prototype: compare by value.
+  assert.equal(JSON.stringify(queues), JSON.stringify([{ steering: [], followUp: [], pending: [{ id: 'p' }] }]), 'the outbox rows stay');
+  assert.equal(h.state.reconciles, 1);
+  assert.equal(h.state.notices.length, 0);
 });
 test('late Stop failure after switching away and back cannot touch current UI', async () => {
   const h = harness();

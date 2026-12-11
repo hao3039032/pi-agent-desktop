@@ -119,6 +119,7 @@ import type { FileExplorerHandle } from "./FileExplorer";
 import type { AgentEndInfo } from "@/hooks/useAgentSession";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { FileViewerState } from "@/lib/file-viewer-state";
+import type { FileLinkTarget } from "@/lib/file-links";
 import type { ToolEntry } from "@/lib/tool-presets";
 import { getSessionFamily, isHiddenRelation, sideChatTitle } from "@/lib/session-family";
 import { createSideChat, deleteSideChat } from "@/lib/side-chat-client";
@@ -1762,13 +1763,14 @@ export function AppShell() {
   const handleOpenFile = useCallback((
     filePath: string,
     fileName: string,
-    options?: { sourceSessionId?: string | null; modeHint?: "diff" | "source" | "preview"; change?: FileChangeIntent; page?: number },
+    options?: { sourceSessionId?: string | null; modeHint?: "diff" | "source" | "preview"; change?: FileChangeIntent; target?: FileLinkTarget },
   ) => {
     if (isChatWorkspaceActive && !(chatFolderCwd && isPathInside(filePath, chatFolderCwd))) return;
     const sourceSessionId = options?.sourceSessionId;
     const modeHint = options?.modeHint;
     const change = options?.change;
-    const page = options?.page;
+    const page = options?.target?.page;
+    const lines = options?.target?.lines;
     const tabId = `file:${filePath}`;
     setFileTabs((prev) => openFileTab(prev, {
       fileName,
@@ -1776,6 +1778,7 @@ export function AppShell() {
       modeHint,
       change,
       page,
+      lines,
       sourceSessionId,
       tabId,
     }));
@@ -1795,8 +1798,8 @@ export function AppShell() {
     });
   }, []);
 
-  const handleOpenLinkedFile = useCallback((filePath: string, page?: number) => {
-    handleOpenFile(filePath, getFileName(filePath), { sourceSessionId: selectedSession?.id ?? null, page });
+  const handleOpenLinkedFile = useCallback((filePath: string, target?: FileLinkTarget) => {
+    handleOpenFile(filePath, getFileName(filePath), { sourceSessionId: selectedSession?.id ?? null, target });
   }, [handleOpenFile, selectedSession?.id]);
 
   // A chat card's row opens the file on the change its turn made: the side
@@ -1881,6 +1884,13 @@ export function AppShell() {
       return remaining.at(-1)?.id ?? terminalTabs.at(-1)?.id ?? artifactTabs.at(-1)?.id ?? null;
     });
   }, [fileTabs, terminalTabs, artifactTabs, visibleSideTabs]);
+
+  // An extension's ctx.shutdown() ended the session's runtime, as pi quits: leave it the
+  // way a deleted session is left (the refreshed list shows whether its file remains).
+  const handleSessionEnded = useCallback((sessionId: string) => {
+    handleSessionDeleted(sessionId);
+    handleCloseFileTab(`agent:${sessionId}`);
+  }, [handleSessionDeleted, handleCloseFileTab]);
 
   // --- C1: side chats in right-panel tabs ---
   // Restored once from this browser tab, then written back on every change.
@@ -3129,6 +3139,7 @@ export function AppShell() {
               newSessionCwd={effectiveNewSessionCwd}
               newSessionDraftKey={newSessionDraftKey}
               onAgentEnd={handleAgentEnd}
+              onSessionEnded={handleSessionEnded}
               onAttentionNeeded={handleAttentionNeeded}
               onSessionCreated={handleSessionCreated}
               onSessionForked={handleSessionForked}
@@ -3467,6 +3478,7 @@ export function AppShell() {
             <div className="session-chat-panel" key={activeSideTab.sessionId}>
               <SessionChatPanel
                 sessionId={activeSideTab.sessionId}
+                onSessionEnded={handleSessionEnded}
                 running={runningSessionIds.has(activeSideTab.sessionId)}
                 modelsRefreshKey={modelsRefreshKey}
                 onAgentEnd={() => setRefreshKey((key) => key + 1)}
@@ -3503,6 +3515,7 @@ export function AppShell() {
               gitRefreshKey={explorerRefreshKey}
               initialDisplayMode={activeFileTab.initialDisplayMode}
               initialPage={activeFileTab.page}
+              initialLines={activeFileTab.lines}
               initialState={activeFileTab.viewerState}
               changeIntent={activeFileTab.changeIntent}
               watchEnabled={rightPanelOpen}
@@ -3513,10 +3526,10 @@ export function AppShell() {
               )}
               onMentionLines={rightPanelOpen && !isChatWorkspaceActive ? handleFileLineMention : undefined}
               onAtMention={isChatWorkspaceActive ? undefined : handleAtMention}
-              onOpenFile={(filePath, page, options) => handleOpenFile(
+              onOpenFile={(filePath, target, options) => handleOpenFile(
                 filePath,
                 getFileName(filePath),
-                { sourceSessionId: activeFileTab.sourceSessionId, page, modeHint: options?.modeHint },
+                { sourceSessionId: activeFileTab.sourceSessionId, target, modeHint: options?.modeHint },
               )}
             />
           ) : !terminalTabs.some((tab) => tab.id === activeFileTabId) ? (

@@ -86,9 +86,14 @@ interface SkillLike {
 interface ResourceLoaderLike {
   getSkills(): { skills: SkillLike[] };
   getAgentsFiles(): { agentsFiles: Array<{ path: string; content: string }> };
-  /** The session's extension load result; used to detect the pi-subagents package by source. */
+  /**
+   * The session's extension load result: its extensions (used to detect the pi-subagents
+   * package by source) and the loader's errors and warnings (startup issues).
+   */
   getExtensions?(): {
     extensions: Array<{ path: string; sourceInfo?: { source?: string } }>;
+    errors?: readonly { path: string; error: string }[];
+    warnings?: readonly { path: string; warning: string }[];
   };
 }
 
@@ -194,6 +199,10 @@ export interface AgentSessionLike {
       /** The declared tools, with the descriptions `prepareLoadout` hooks set for the model. */
       readonly tools?: readonly { readonly name: string; readonly description: string }[];
     };
+    /** Steers and follow-ups pi has queued, its custom messages included (`getSteeringMessages()` lists texts only). */
+    hasQueuedMessages(): boolean;
+    /** The current run's abort signal; Stop aborts it. */
+    readonly signal?: AbortSignal;
   };
   readonly extensionRunner: ExtensionRunnerLike;
   readonly promptTemplates: readonly PromptTemplateLike[];
@@ -226,6 +235,7 @@ export interface AgentSessionLike {
   setFollowUpMode?(mode: "all" | "one-at-a-time"): void;
   /** pi ≥ 0.86: thinking levels the current model actually supports. */
   getAvailableThinkingLevels?(): string[];
+  waitForIdle(): Promise<void>;
   executeBash(command: string, onChunk?: (chunk: string) => void, options?: {
     excludeFromContext?: boolean;
     operations?: BashOperations;

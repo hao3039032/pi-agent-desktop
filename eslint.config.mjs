@@ -14,8 +14,6 @@ const eslintConfig = [
       "src-tauri/resources/pi-seed/**",
       "src-tauri/resources/git/**",
       "src-tauri/target/**",
-      // demo/ is a separate Next.js project with its own lint config.
-      "demo/**",
       // Generated, minified library bundles (scripts/build-preview-runtime.mjs).
       "public/preview-runtime/**",
     ],

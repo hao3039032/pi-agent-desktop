@@ -27,6 +27,7 @@ import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security"
 import {
   inspectUploadTargets,
   MAX_IMPORT_FILES,
+  isInsideGitDirectory,
   parseUploadConflictStrategy,
   replaceUploadFile,
   validateUploadFileNames,
@@ -38,9 +39,10 @@ import {
 } from "@/lib/bounded-form-data";
 import { isDesktopApiRequestAllowed } from "@/lib/desktop-api-auth";
 import { filePathFromApiSegments, isWindowsAbsolutePath, samePath } from "@/lib/paths";
-import { hasParentDirectorySegment } from "@/lib/path-security";
+import { hasParentDirectorySegment, hasWindowsStreamSegment } from "@/lib/path-security";
 import { registerFileWatch } from "@/lib/file-watch-registry";
 import { pageStreamLabel, registerPageStream } from "@/lib/page-stream-registry";
+import { frameAncestorsDirective } from "@/lib/frame-ancestors";
 
 const IGNORED_NAMES = new Set([
   "node_modules", ".git", ".next", "dist", "build", "__pycache__",
@@ -143,7 +145,13 @@ async function getUploadDirectory(segments: string[]): Promise<
 > {
   const directory = filePathFromApiSegments(segments);
   const allowedRoots = await getAllowedFileRoots();
-  if (!isFilePathAllowed(directory, allowedRoots)) {
+  // `.git` (any case, `GIT~1`, an NTFS stream such as `.git::$INDEX_ALLOCATION`)
+  // is refused before anything is looked up, and again once links resolve.
+  if (
+    !isFilePathAllowed(directory, allowedRoots)
+    || hasWindowsStreamSegment(directory)
+    || isInsideGitDirectory(directory, allowedRoots)
+  ) {
     return { response: NextResponse.json({ error: "Access denied" }, { status: 403 }) };
   }
 
@@ -168,7 +176,12 @@ async function getUploadDirectory(segments: string[]): Promise<
       // Ignore stale session roots that no longer exist.
     }
   }
-  if (!isFilePathAllowed(realDirectory, realRoots) || isCredentialPath(realDirectory)) {
+  if (
+    !isFilePathAllowed(realDirectory, realRoots)
+    || isCredentialPath(realDirectory)
+    || hasWindowsStreamSegment(realDirectory)
+    || isInsideGitDirectory(realDirectory, realRoots)
+  ) {
     return { response: NextResponse.json({ error: "Access denied" }, { status: 403 }) };
   }
 
@@ -437,6 +450,8 @@ function createFileBodyStream(filePath: string, range?: { start: number; end: nu
         if (closed) return;
         try {
           controller.enqueue(new Uint8Array(chunk));
+          // A client slower than the disk must not make the whole file pile up in memory.
+          if ((controller.desiredSize ?? 1) <= 0) fileStream.pause();
         } catch {
           closed = true;
           fileStream.destroy();
@@ -460,6 +475,9 @@ function createFileBodyStream(filePath: string, range?: { start: number; end: nu
           // The response was already abandoned by the client.
         }
       });
+    },
+    pull() {
+      if (!closed) fileStream.resume();
     },
     cancel() {
       closed = true;
@@ -509,7 +527,7 @@ function streamFile(filePath: string, stat: fs.Stats, contentType: string, range
   // <img> preview embedding ignores them.
   if (contentType === "image/svg+xml") {
     headers["Content-Security-Policy"] =
-      "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+      `default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; ${frameAncestorsDirective()}`;
     headers["Referrer-Policy"] = "no-referrer";
   }
 
@@ -772,7 +790,7 @@ export async function GET(
         headers: {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-cache",
-          "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+          "Content-Security-Policy": `default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; ${frameAncestorsDirective()}`,
           "Referrer-Policy": "no-referrer",
           "X-Content-Type-Options": "nosniff",
         },

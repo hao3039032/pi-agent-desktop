@@ -68,8 +68,9 @@ test("a rejected submission preserves a different run reported by the server", (
   );
 
   assert.match(reconcileSource, /sessionIdRef\.current !== sid/);
-  assert.match(reconcileSource, /if \(busy\) \{[\s\S]*?sdkAgentActiveRef\.current = Boolean\(state\.isStreaming\)/);
-  assert.match(reconcileSource, /rpcPromptPendingRef\.current = Boolean\(state\.isPromptRunning\)/);
+  assert.match(reconcileSource, /const activity = readAgentRunActivity\(data\);/);
+  assert.match(reconcileSource, /if \(activity\.busy && state\) \{[\s\S]*?sdkAgentActiveRef\.current = activity\.runActive/);
+  assert.match(reconcileSource, /rpcPromptPendingRef\.current = activity\.promptPending/);
   assert.match(reconcileSource, /if \(!agentRunningRef\.current\) return;[\s\S]*?finishPromptWithoutStream/);
 });
 
@@ -264,7 +265,7 @@ test("the selector prefers the live wrapper model over persisted response metada
   assert.match(source, /model\?: \{ provider: string; id: string \}/);
   assert.match(source, /const currentModel = currentModelOverride \?\? liveModel \?\? data\?\.context\.model \?\? pendingModel \?\? null/);
   assert.match(source, /syncLiveModel\(liveState\)/);
-  assert.match(source, /syncLiveModel\(state\);[\s\S]*?const busy = data\.running/);
+  assert.match(source, /syncLiveModel\(state\);[\s\S]*?const activity = readAgentRunActivity\(data\)/);
 });
 
 test("existing-session prompts rely on the persisted tool selection", () => {
@@ -363,7 +364,7 @@ test("built-in clone switches to the independent child session", () => {
   );
 
   assert.match(builtinSource, /case "clone"/);
-  assert.match(builtinSource, /type: "clone",\s+leafId: activeLeafId/);
+  assert.match(builtinSource, /type: "clone",\s+leafId: appended\?\.base === activeLeafId && appended\.lastEntryId === entryIdsRef\.current\.at\(-1\)\s+\? appended\.leafId\s+: activeLeafId/);
   assert.match(builtinSource, /agentRunningRef\.current \|\| bashRunningRef\.current/);
   assert.match(builtinSource, /onSessionForked\?\.\(result\.newSessionId\)/);
 });
@@ -488,7 +489,11 @@ test("keeps one reducer-owned assistant partial and consumes Pi JSON deltas", ()
   assert.match(source, /streamReducer,[\s\S]*type ClientAssistantMessageEvent/);
   assert.doesNotMatch(source, /streamingMessageRef/);
   assert.match(connectedSource, /dispatch\(\{ type: "end" \}\)/);
-  assert.match(connectedSource, /event\.isStreaming === true/);
+  // The server's runState through readConnectedRunActivity(): a run marks the page running, a
+  // compaction outside one only shows compacting.
+  assert.match(connectedSource, /const activity = readConnectedRunActivity\(/);
+  assert.match(connectedSource, /if \(activity\.promptActive\) \{/);
+  assert.match(connectedSource, /if \(activity\.known\) setIsCompacting\(activity\.compacting\)/);
   assert.match(connectedSource, /agentRunningRef\.current = true/);
   assert.match(streamSource, /msg\?\.role === "assistant"[\s\S]*dispatch\(\{ type: "snapshot", message: msg \}\)/);
   assert.match(streamSource, /event\.assistantMessageEvent as ClientAssistantMessageEvent/);

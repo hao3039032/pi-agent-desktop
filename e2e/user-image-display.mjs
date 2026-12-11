@@ -3,6 +3,7 @@ import { build } from "esbuild";
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { chromium } from "playwright";
+import { adaptLwPage } from "./lw-setup-gate.mjs";
 
 // Real memoized MessageView, updated in place like optimistic -> SSE -> history.
 // No model/API calls and no writes to the user's sessions.
@@ -21,6 +22,8 @@ const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIG
 try {
   const page = await browser.newPage();
   const errors = []; page.on("pageerror", (error) => errors.push(error.message));
+  // LW: this fork defaults to zh-CN and shows the service setup gate on a fresh profile.
+  await adaptLwPage(page);
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   const bubble = page.locator(".message-user-bubble");
   await bubble.waitFor();

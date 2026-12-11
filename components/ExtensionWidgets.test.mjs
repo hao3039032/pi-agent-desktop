@@ -167,17 +167,48 @@ test("without a project session the fleet widget keeps its generic text renderer
   const html = renderWidgets({ widgets: [{ key: "subagent-fleet-status", lines: ["running", "←/→ select"], placement: "belowEditor" }] });
   assert.match(html, /←\/→ select/);
   assert.doesNotMatch(html, /subagent-fleet-panel/);
+  // Blank lines hide it as any other widget: its native controls need the session.
+  assert.equal(
+    renderWidgets({ widgets: [{ key: "subagent-fleet-status", lines: [" "], placement: "belowEditor" }] }),
+    "",
+  );
 });
 
-test("keeps empty widgets non-interactive", () => {
+test("a fleet widget that renders no lines keeps its native controls in a project session", () => {
+  const html = renderWidgets({ sessionId: "s1", widgets: [{ key: "subagent-fleet-status", lines: [], placement: "belowEditor" }] });
+  assert.match(html, /aria-expanded="false"/);
+  assert.doesNotMatch(html, /extension-widget-line-count/);
+});
+
+test("hides widgets that render no lines, as pi's TUI does", () => {
+  assert.equal(
+    renderWidgets({
+      widgets: [{ key: "empty-widget", lines: [], placement: "aboveEditor" }],
+    }),
+    "",
+  );
+
   const html = renderWidgets({
-    widgets: [{ key: "empty-widget", lines: [], placement: "aboveEditor" }],
+    widgets: [
+      { key: "empty-widget", lines: [], placement: "aboveEditor" },
+      { key: "shown", lines: ["ready"], placement: "aboveEditor" },
+    ],
+  });
+  assert.doesNotMatch(html, /empty-widget/);
+  assert.match(html, /title="shown - Above editor widget/);
+});
+
+test("skips blank widgets when choosing the one expanded by default", () => {
+  const html = renderWidgets({
+    widgets: [
+      { key: "spacer", lines: ["", " "], placement: "aboveEditor" },
+      { key: "compact", lines: ["first", "second"], placement: "aboveEditor" },
+    ],
   });
 
-  assert.match(html, /<div class="extension-widget-trigger/);
-  assert.doesNotMatch(html, /<button/);
-  assert.doesNotMatch(html, /aria-expanded/);
-  assert.match(html, /title="empty-widget - Above editor widget"/);
+  assert.doesNotMatch(html, /spacer/);
+  assert.match(html, /first\nsecond/);
+  assert.match(html, /aria-expanded="true"/);
 });
 
 test("mounts the fleet panel for the package's fleet widget keys", () => {

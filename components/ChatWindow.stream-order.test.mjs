@@ -34,13 +34,16 @@ const live = tool("NEW-live-tool");
 
 function render(messages, overrides = {}) {
   const keys = messages.map((_, i) => `entry-${i}`);
+  // As the component computes it: anchors plus the extension messages that opened a run, with
+  // the open tail (a run is under way in this harness).
+  const turnAnchors = display.getTurnAnchors(messages, { openTail: true });
   const R = { createElement: (type, props, ...children) => type === "MessageView"
     ? { kind: "live", key: props.key, message: props.message }
     : { type, key: props?.key, props, children } };
   const env = {
-    React: R, messages, messageKeys: keys, entryIds: keys,
+    React: R, messages, messageKeys: keys, entryIds: keys, turnAnchors,
     streamState: { isStreaming: true, streamingMessage: live }, agentRunning: true,
-    lastAnchorIdx: messages.findLastIndex(display.isMessageGroupAnchor),
+    lastAnchorIdx: messages.findLastIndex((_, i) => turnAnchors[i]),
     ...display,
     getFinalSplit: (message) => {
       const split = display.splitFinalAssistantBlocks(message);

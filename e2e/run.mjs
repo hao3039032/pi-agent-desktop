@@ -17,7 +17,10 @@ import { checkSidebarBreakpoint } from "./sidebar-breakpoint.mjs";
 import { checkMcpManager } from "./mcp-manager.mjs";
 import { checkMissingWorkspace, MISSING_WORKSPACE, missingWorkspaceReply } from "./missing-workspace.mjs";
 import { checkCodeBackground } from "./code-background.mjs";
+import { checkSendReply } from "./send-reply.mjs";
+import { checkThemes } from "./themes.mjs";
 import { createE2EServerEnv } from "../scripts/e2e-server-env.mjs";
+import { adaptLwPage } from "./lw-setup-gate.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const require = createRequire(import.meta.url);
@@ -261,6 +264,8 @@ try {
   for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
     context = await browser.newContext({ viewport, locale: "en-US" });
     await context.tracing.start({ screenshots: true, snapshots: true });
+    // LW: the fork defaults to zh-CN and shows the service setup gate on a fresh profile.
+    await adaptLwPage(context);
     page = await context.newPage();
     page.setDefaultTimeout(30_000);
     const errors = [];
@@ -562,6 +567,8 @@ try {
     page = undefined;
   }
   await checkMissingWorkspace(browser, base, missingProject);
+  await checkThemes({ browser, base });
+  await checkSendReply(browser, base, { agentDir, cwd: project });
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

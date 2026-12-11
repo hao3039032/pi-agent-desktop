@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getFileIcon } from "./FileIcons";
 import { useI18n } from "@/hooks/useI18n";
+import type { FileLineRange } from "@/lib/file-links";
 import type { FileChangeIntent, FileViewerDisplayMode, FileViewerState } from "@/lib/file-viewer-state";
 
 export interface Tab {
@@ -18,6 +19,8 @@ export interface Tab {
   page?: number;
   /** The displayed turn whose change this tab shows by default (a chat card's click); a reference, re-read on restore. */
   changeIntent?: FileChangeIntent;
+  /** Lines requested by the link that opened this tab (`:42`, `:10-20`); dropped once its viewer reports. */
+  lines?: FileLineRange;
   viewerState?: FileViewerState;
   viewerRevision?: number;
 }

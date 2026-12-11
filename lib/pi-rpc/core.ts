@@ -29,7 +29,7 @@
  */
 
 import { getAgentDir, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { realpathSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -1123,6 +1123,9 @@ export function ensureSessionFile(
     const content = [header, ...manager.getEntries()]
       .map((entry) => JSON.stringify(entry))
       .join("\n") + "\n";
+    // pi 1.8 no longer creates the session folder until its own first write (the child's
+    // first flush), and the header must be on disk before the child opens the file.
+    mkdirSync(dirname(file), { recursive: true });
     try {
       writeFileSync(file, content, { encoding: "utf8", flag: "wx" });
     } catch (error) {

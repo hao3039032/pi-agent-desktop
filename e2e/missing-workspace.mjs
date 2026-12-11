@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdir, rm } from "node:fs/promises";
+import { adaptLwPage } from "./lw-setup-gate.mjs";
 
 export const MISSING_WORKSPACE = "e2e-missing-workspace-session";
 export const missingWorkspaceReply = "E2E missing workspace reply";
@@ -10,6 +11,8 @@ export const missingWorkspaceReply = "E2E missing workspace reply";
 export async function checkMissingWorkspace(browser, base, folder) {
   await rm(folder, { recursive: true, force: true });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "en-US" });
+  // LW: the fork defaults to zh-CN and shows the service setup gate on a fresh profile.
+  await adaptLwPage(context);
   try {
     const page = await context.newPage();
     page.setDefaultTimeout(30_000);

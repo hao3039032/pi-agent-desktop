@@ -5,6 +5,6 @@
   },
   "pi-web": {
     "version": "0.15.0",
-    "reason": "Desktop 0.8.9 (merged 244cc42f) still ships pi-web 0.15.0; upstream 0.16.0–0.20.0 will be merged separately after their UI changes are reviewed item by item. LW adaptations are documented in docs/merge-history.md."
+    "reason": "Desktop 0.9.1 (merged ab9e5d22) ships pi-web 0.15.0 plus upstream 0.16.0–0.21.0 fixes ported by hand (security, stability, extension compatibility, chat); upstream UI changes stay under item-by-item review. LW adaptations are documented in docs/merge-history.md."
   }
 }

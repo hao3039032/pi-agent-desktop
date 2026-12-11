@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { adaptLwPage } from "./lw-setup-gate.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const mode = process.env.E2E_SERVER_MODE || "dev";
@@ -178,6 +179,8 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (event) => { if (event.type() === "error") errors.push(event.text()); });
 
+  // LW: this fork defaults to zh-CN and shows the service setup gate on a fresh profile.
+  await adaptLwPage(page);
   await page.goto(`${base}/?session=${SESSION}`, { waitUntil: "domcontentloaded" });
 
   // 1. Link with #page= must reach the viewer iframe.

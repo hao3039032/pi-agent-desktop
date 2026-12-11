@@ -38,9 +38,9 @@ test("closing the file panel pauses the active viewer watcher", () => {
   assert.match(fileContentBlock(), /watchEnabled=\{rightPanelOpen\}/);
 });
 
-test("markdown preview links forward a PDF page fragment to the viewer", () => {
+test("markdown preview links forward a PDF page or line range to the viewer", () => {
   const block = fileContentBlock();
-  // The viewer may also name a mode (the change view's "current file" entry); the page fragment still rides along.
-  assert.match(block, /onOpenFile=\{\(filePath, page, options\) => handleOpenFile\(/);
-  assert.match(block, /\{ sourceSessionId: activeFileTab\.sourceSessionId, page, modeHint: options\?\.modeHint \}/);
+  // The viewer may also name a mode (the change view's "current file" entry); the link target still rides along.
+  assert.match(block, /onOpenFile=\{\(filePath, target, options\) => handleOpenFile\(/);
+  assert.match(block, /\{ sourceSessionId: activeFileTab\.sourceSessionId, target, modeHint: options\?\.modeHint \}/);
 });

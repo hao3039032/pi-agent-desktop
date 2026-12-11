@@ -148,53 +148,37 @@ jobs:
           tagName: v__VERSION__
           releaseName: pi-agent-desktop v__VERSION__
           releaseBody: |
-            ## Pi Agent Desktop 0.8.9
+            ## Pi Agent Desktop 0.9.1
 
             ### Improved
 
-            - **Faster session search.** Repeat full-text searches across sessions take milliseconds instead of re-reading every session file.
-            - **Lighter background windows.** A window hidden for 30 seconds releases its session's idle event stream and file watches, and reconnects when you come back.
+            - **Resumed event stream.** When a session's event stream drops, the page reconnects and receives the events it missed in order instead of reloading the whole session.
+            - **Accurate run state.** A page that reconnects during a retry back-off or a manual `/compact` shows the session as running or compacting exactly when pi is, and a `!command` waits for a retry to finish instead of landing between a failed turn and its retry.
 
             ### Fixed
 
-            - Pinned and archived sessions, chats and projects are now saved by the app instead of in browser storage, so they no longer disappear when the desktop app starts on a different port (for example after a Homebrew upgrade). Pinning and archiving now exclude each other.
-            - Drafts typed in two tabs no longer overwrite each other; each session keeps its own draft.
-            - Session search now finds messages that contain Unicode line separators.
-            - The model list no longer briefly shows only built-in models right after a catalog refresh.
-            - Linux: pasting an image falls back to the system clipboard.
-            - Scripted HTML file previews that use storage work again.
-            - A fence line with text after it (such as ```` ```js ````) inside a code block no longer ends the block early.
-            - Scheduled tasks whose day of month is `*` no longer fail to compute their last run in months shorter than 31 days.
-            - Secrets in `;name=value` parameters of MCP server URLs are now masked.
-            - Windows: paths can no longer use `..` to climb above a drive or network-share root.
-            - Dependency security update (minimatch).
+            - Security: the bundled `ws` library is updated to 8.23.1 (memory exhaustion through automatic pong replies, GHSA-37g9-w4hg-h9qr), and pi's `minimatch` to 11.0.10 (GHSA-3924-r96c-gp9w).
+            - Tools that run in parallel show as running while they work, not as cancelled.
+            - Extension widgets that draw nothing, or only blank lines, no longer leave an empty trigger above the composer.
 
-            Bundled components: pi 1.7.0, pi-web 0.15.0.
+            Bundled components: pi 1.8.0, pi-web 0.15.0 with upstream fixes through 0.21.0.
 
             ---
 
-            ## Pi Agent Desktop 0.8.9
+            ## Pi Agent Desktop 0.9.1
 
             ### 改进
 
-            - **会话搜索更快。** 重复的跨会话全文搜索只需几毫秒，不再每次重读所有会话文件。
-            - **后台更省资源。** 窗口隐藏 30 秒后会释放当前会话的空闲事件流和文件监听，回到窗口时自动重连。
+            - **事件流续传。** 会话的事件流断开后，页面重连时会按顺序补收漏掉的事件，不再重新加载整个会话。
+            - **运行状态准确。** 在重试等待或手动 `/compact` 期间重连的页面，显示的运行中、压缩中状态与 pi 一致；`!` 命令会等重试结束再执行，不再插到失败的一轮和它的重试之间。
 
             ### 修复
 
-            - 置顶和存档的会话、Chat 与项目改由应用保存，不再放在浏览器存储里，桌面版换用其他端口启动时（例如 Homebrew 升级后）不会再丢失。置顶与存档现在互斥。
-            - 两个标签页里的草稿不再互相覆盖，每个会话各自保存草稿。
-            - 会话搜索能找到包含 Unicode 行分隔符的消息。
-            - 刷新模型目录后，模型列表不再短暂只显示内置模型。
-            - Linux：粘贴图片时会回退到系统剪贴板。
-            - 使用存储的脚本型 HTML 文件预览恢复正常。
-            - 代码块内带后续文字的围栏行（如 ```` ```js ````）不再提前结束代码块。
-            - 日期字段为 `*` 的定时任务，在不足 31 天的月份里计算上次运行时间不再出错。
-            - MCP 服务器 URL 中 `;name=value` 形式的参数里的密钥现在会被遮盖。
-            - Windows：路径不能再用 `..` 越过盘符或网络共享根目录。
-            - 依赖安全更新（minimatch）。
+            - 安全：内置的 `ws` 库升级到 8.23.1（自动 pong 回复可导致内存耗尽，GHSA-37g9-w4hg-h9qr），pi 使用的 `minimatch` 升级到 11.0.10（GHSA-3924-r96c-gp9w）。
+            - 并行执行的工具在运行期间显示为运行中，不再显示为已取消。
+            - 不绘制任何内容或只有空行的扩展小组件，不会再在输入框上方留下空白的展开按钮。
 
-            内置组件版本：pi 1.7.0、pi-web 0.15.0。
+            内置组件版本：pi 1.8.0、pi-web 0.15.0（含上游至 0.21.0 的修复）。
           releaseDraft: true
           prerelease: false
           uploadUpdaterJson: true
