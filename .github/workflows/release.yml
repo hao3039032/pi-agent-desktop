@@ -154,6 +154,7 @@ jobs:
 
             - **Resumed event stream.** When a session's event stream drops, the page reconnects and receives the events it missed in order instead of reloading the whole session.
             - **Accurate run state.** A page that reconnects during a retry back-off or a manual `/compact` shows the session as running or compacting exactly when pi is, and a `!command` waits for a retry to finish instead of landing between a failed turn and its retry.
+            - **Bundled pi 1.9.1.** The SDK moves from 1.8.0 to 1.9.1: codemode scripts look up tools with `api()` and get a shorter, stable `codemode` description in a system prompt section of their own; `/model` labels and ranks models (`preset`, `hf cache`, `draft for …`); Google AI Ultra plan sign-in; the system prompt names the model it is sent to.
 
             ### Fixed
 
@@ -161,7 +162,7 @@ jobs:
             - Tools that run in parallel show as running while they work, not as cancelled.
             - Extension widgets that draw nothing, or only blank lines, no longer leave an empty trigger above the composer.
 
-            Bundled components: pi 1.8.0, pi-web 0.15.0 with upstream fixes through 0.21.0.
+            Bundled components: pi 1.9.1, pi-web 0.15.0 with upstream fixes through 0.21.0.
 
             ---
 
@@ -171,6 +172,7 @@ jobs:
 
             - **事件流续传。** 会话的事件流断开后，页面重连时会按顺序补收漏掉的事件，不再重新加载整个会话。
             - **运行状态准确。** 在重试等待或手动 `/compact` 期间重连的页面，显示的运行中、压缩中状态与 pi 一致；`!` 命令会等重试结束再执行，不再插到失败的一轮和它的重试之间。
+            - **内置 pi 1.9.1。** SDK 从 1.8.0 升级到 1.9.1：Code mode 脚本可用 `api()` 查找工具，`codemode` 的描述更短并移到独立的系统提示段；`/model` 为模型标注与排序（`preset`、`hf cache`、`draft for …`）；支持 Google AI Ultra 订阅登录；系统提示会写明当前模型。
 
             ### 修复
 
@@ -178,7 +180,7 @@ jobs:
             - 并行执行的工具在运行期间显示为运行中，不再显示为已取消。
             - 不绘制任何内容或只有空行的扩展小组件，不会再在输入框上方留下空白的展开按钮。
 
-            内置组件版本：pi 1.8.0、pi-web 0.15.0（含上游至 0.21.0 的修复）。
+            内置组件版本：pi 1.9.1、pi-web 0.15.0（含上游至 0.21.0 的修复）。
           releaseDraft: true
           prerelease: false
           uploadUpdaterJson: true

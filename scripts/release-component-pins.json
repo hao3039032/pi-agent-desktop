@@ -1,7 +1,7 @@
 {
   "pi": {
-    "version": "1.7.0",
-    "reason": "Upgrade the bundled SDK to pi 1.7.0 (the CLI release the distro build downloads); checked against the 1.6.0→1.7.0 changelogs and a package diff. Breaking changes carried: showCacheMissNotices became the four notices.* keys (pi migrates the old key on load and drops it on its next save; lib/transcript-notices-server.ts and /api/cache-miss-notices read and write the new keys, legacy value as fallback), install telemetry and the enableInstallTelemetry setting / PI_TELEMETRY are gone (unused here), and a stored credential now reports configured only for a provider the model registry can resolve it for (only the provider-listing tests assumed otherwise). RPC protocol, extension API and file formats are otherwise additive: blockedKind on ctx.ui dialogs, fullOutputError on truncated bash output, --agent-dir, program resume."
+    "version": "1.9.1",
+    "reason": "Upgrade the bundled SDK to pi 1.9.1 (the CLI release the distro build downloads), after the v0.9.1 merge brought upstream's 1.8.0; checked against the 1.8.0→1.9.1 changelogs and a package diff (only the eight @earendil-works packages change in the lock). 1.8.0's breaking change is carried: pi no longer creates the session folder until its own first write, so every server-side writer creates it first (lib/pi-rpc/core.ts ensureSessionFile, lib/session-replacement.ts, upstream's wrapper writer). 1.9.0–1.9.1 are additive: codemode scripts look up tools with api() and the shorter codemode description moves to a codemode system prompt section (codemode.inlineBudget defaults to 0), pi.getAllTools() reports outputSchema, models carry label and rank for /model and --list-models, Google AI Ultra plan sign-in, and the system prompt names the model it is sent to in a model section that follows model switches. RPC protocol, extension API and file formats are otherwise unchanged."
   },
   "pi-web": {
     "version": "0.15.0",
