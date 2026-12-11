@@ -8,26 +8,99 @@
 import path from "path";
 import os from "node:os";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { parseDiffFromFile, type FileDiffMetadata } from "@pierre/diffs";
+import { parseDiffFromFile, type FileDiffMetadata, type ParseDiffOptions } from "@pierre/diffs";
 import { isSensitivePath } from "./contract.mjs";
 import type { ChangeProvenanceStep, FileChangeRecord, FileChangeSnapshot, NetChange, NetChangeFlag, NetChangeStatus } from "./types";
 
 const DIFF_CACHE_LIMIT = 200;
-const diffCache = new Map<string, FileDiffMetadata>();
+// Parsed diffs retain both sets of lines. Bound retained input as well as entry count.
+const DIFF_CACHE_CHARS = 8 * 1024 * 1024;
+const diffCache = new Map<string, { diff: FileDiffMetadata | null; chars: number }>();
+let cachedChars = 0;
+export const DIFF_TIMEOUT_MS = 200;
+export const DIFF_LIST_BUDGET_MS = 500;
+const MAX_DIFF_CHARS = 2 * 1024 * 1024;
+const MAX_DIFF_LINES = 100_000;
+const MAX_DIFF_LINE_CHARS = 16_384;
+const MAX_EDIT_LENGTH = 2048;
 
-/** Both sides as text → one parsed diff, cached by content hashes (identical bytes parse identically). */
-export function parseNetDiff(name: string, beforeText: string, afterText: string, beforeHash?: string, afterHash?: string): FileDiffMetadata {
-  const key = beforeHash && afterHash ? `${beforeHash}:${afterHash}:${name}` : null;
-  const cached = key ? diffCache.get(key) : undefined;
-  if (cached) return cached;
-  const fileDiff = parseDiffFromFile(
-    { name, contents: beforeText, ...(beforeHash ? { cacheKey: beforeHash } : {}) },
-    { name, contents: afterText, ...(afterHash ? { cacheKey: afterHash } : {}) },
-  );
-  if (key) {
-    if (diffCache.size >= DIFF_CACHE_LIMIT) diffCache.delete(diffCache.keys().next().value as string);
-    diffCache.set(key, fileDiff);
+/** A cooperative CPU budget, not a timer (a timer cannot interrupt synchronous JS). */
+export interface DiffBudget { deadline: number }
+export function createDiffBudget(ms = DIFF_LIST_BUDGET_MS): DiffBudget {
+  return { deadline: performance.now() + ms };
+}
+
+class DiffUnavailableError extends Error {
+  constructor(readonly flag: "diff-too-complex" | "diff-deferred") {
+    super(flag);
   }
+}
+
+function withinDiffInputLimits(text: string): boolean {
+  if (text.length > MAX_DIFF_CHARS) return false;
+  let lines = 1;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (i - start > MAX_DIFF_LINE_CHARS) return false;
+    if (text.charCodeAt(i) === 10) {
+      if (++lines > MAX_DIFF_LINES) return false;
+      start = i + 1;
+    }
+  }
+  return true;
+}
+
+function cacheDiff(key: string | null, diff: FileDiffMetadata | null, chars: number): void {
+  if (!key) return;
+  const previous = diffCache.get(key);
+  if (previous) cachedChars -= previous.chars;
+  diffCache.delete(key);
+  diffCache.set(key, { diff, chars });
+  cachedChars += chars;
+  while (diffCache.size > DIFF_CACHE_LIMIT || cachedChars > DIFF_CACHE_CHARS) {
+    const first = diffCache.keys().next().value as string;
+    cachedChars -= diffCache.get(first)!.chars;
+    diffCache.delete(first);
+  }
+}
+
+/** Bounded @pierre parse. Original snapshot strings are never normalized or rewritten. */
+export function parseNetDiff(name: string, beforeText: string, afterText: string, beforeHash?: string, afterHash?: string, budget?: DiffBudget): FileDiffMetadata {
+  const key = beforeHash && afterHash ? JSON.stringify([beforeHash, afterHash, name]) : null;
+  const cached = key ? diffCache.get(key) : undefined;
+  if (cached) {
+    if (!cached.diff) throw new DiffUnavailableError("diff-too-complex");
+    return cached.diff;
+  }
+  if (budget && performance.now() >= budget.deadline) throw new DiffUnavailableError("diff-deferred");
+  if (!withinDiffInputLimits(beforeText) || !withinDiffInputLimits(afterText)) {
+    cacheDiff(key, null, 0);
+    throw new DiffUnavailableError("diff-too-complex");
+  }
+  const timeout = Math.min(DIFF_TIMEOUT_MS, budget ? Math.floor(budget.deadline - performance.now()) : DIFF_TIMEOUT_MS);
+  if (timeout <= 0) throw new DiffUnavailableError("diff-deferred");
+  // @pierre's common options type omits jsdiff's abortable options. Explicitly select
+  // jsdiff (no WASM fallback): it checks timeout/edit distance inside its Myers loop.
+  // Do not run the subsequent unbudgeted similarity realignment on large change blocks.
+  const options: ParseDiffOptions & { timeout: number; maxEditLength: number } = {
+    preferredDiffLib: "jsdiff", stripTrailingCr: true, disableLineMatching: true,
+    timeout, maxEditLength: beforeText && afterText ? MAX_EDIT_LENGTH : 2 * MAX_DIFF_LINES,
+  };
+  let fileDiff: FileDiffMetadata;
+  try {
+    fileDiff = parseDiffFromFile(
+      { name, contents: beforeText, ...(beforeHash ? { cacheKey: beforeHash } : {}) },
+      { name, contents: afterText, ...(afterHash ? { cacheKey: afterHash } : {}) },
+      options, true,
+    );
+  } catch {
+    // jsdiff returns no patch when its budget is exhausted; @pierre then throws.
+    // A parser failure is likewise unavailable, never a successful zero-line change.
+    // A shortened request budget must not poison a later detail's full file budget.
+    if (timeout === DIFF_TIMEOUT_MS) cacheDiff(key, null, 0);
+    throw new DiffUnavailableError(timeout === DIFF_TIMEOUT_MS ? "diff-too-complex" : "diff-deferred");
+  }
+  cacheDiff(key, fileDiff, beforeText.length + afterText.length);
   return fileDiff;
 }
 
@@ -87,6 +160,8 @@ function flagsFor(records: FileChangeRecord[], before: FileChangeSnapshot): NetC
 export interface ComputeNetChangeOptions {
   /** The capture's own rule (a path as written or where a link leads): a record that cites content for such a path is never served, whatever it says. */
   isSensitive?: (target: string) => boolean;
+  /** Shared across a list request, so many complex files cannot each spend a full file budget. */
+  diffBudget?: DiffBudget;
 }
 
 const defaultSensitive = (target: string) => isSensitivePath(target, os.homedir(), getAgentDir());
@@ -139,22 +214,35 @@ export function computeNetChange(records: FileChangeRecord[], readText: (hash: s
   else if (status === "deleted") needed.push(before.hash);
   else if (status === "unchanged" && before.hash) needed.push(before.hash);
   const texts = new Map<string, string | null>();
-  for (const hash of needed) if (hash && !texts.has(hash)) texts.set(hash, readText(hash));
+  const deferred = needed.length > 0 && options.diffBudget !== undefined && performance.now() >= options.diffBudget.deadline;
+  if (!deferred) for (const hash of needed) if (hash && !texts.has(hash)) texts.set(hash, readText(hash));
   const missing = [...texts.values()].some((text) => text === null);
-  if (missing) {
+  if (deferred) {
+    status = "unavailable";
+    flags.push("diff-deferred");
+  } else if (missing) {
     status = "unavailable";
     flags.push("snapshot-expired");
-  } else if ((status === "modified" || status === "renamed") && before.hash && after.hash) {
-    fileDiff = parseNetDiff(path.basename(last.path), texts.get(before.hash)!, texts.get(after.hash)!, before.hash, after.hash);
-    ({ added, removed } = diffLineCounts(fileDiff));
-  } else if (status === "added" && after.hash) {
-    fileDiff = parseNetDiff(path.basename(last.path), "", texts.get(after.hash)!, undefined, after.hash);
-    ({ added, removed } = diffLineCounts(fileDiff));
-  } else if (status === "deleted" && before.hash) {
-    fileDiff = parseNetDiff(path.basename(last.path), texts.get(before.hash)!, "", before.hash, undefined);
-    ({ added, removed } = diffLineCounts(fileDiff));
+  } else {
+    const oldText = before.hash ? texts.get(before.hash) : undefined;
+    const newText = after.hash ? texts.get(after.hash) : undefined;
+    if (status !== "unchanged" && (oldText?.includes("\r\n") || newText?.includes("\r\n"))) flags.push("line-endings-normalized");
+    try {
+      if ((status === "modified" || status === "renamed") && before.hash && after.hash) {
+        fileDiff = parseNetDiff(path.basename(last.path), oldText!, newText!, before.hash, after.hash, options.diffBudget);
+      } else if (status === "added" && after.hash) {
+        fileDiff = parseNetDiff(path.basename(last.path), "", newText!, undefined, after.hash, options.diffBudget);
+      } else if (status === "deleted" && before.hash) {
+        fileDiff = parseNetDiff(path.basename(last.path), oldText!, "", before.hash, undefined, options.diffBudget);
+      }
+      if (fileDiff) ({ added, removed } = diffLineCounts(fileDiff));
+    } catch (error) {
+      if (!(error instanceof DiffUnavailableError)) throw error;
+      status = "unavailable";
+      flags.push(error.flag);
+    }
   }
-  if (status === "unavailable" && !missing && (before.state === "captured" || after.state === "captured")) {
+  if (status === "unavailable" && !missing && !flags.includes("diff-too-complex") && !flags.includes("diff-deferred") && (before.state === "captured" || after.state === "captured")) {
     // One side exists as text: the viewer can still show it, without a diff.
     flags.push("baseline-missing");
   }

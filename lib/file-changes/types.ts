@@ -39,7 +39,13 @@ export type NetChangeFlag =
   /** A step's content stayed within a budget the run had exhausted. */
   | "budget-exhausted"
   /** A snapshot the records cite is no longer in the store (pruned, or a write that never landed): no diff can be shown, which is not "no change". */
-  | "snapshot-expired";
+  | "snapshot-expired"
+  /** CRLF is compared as LF; stored bytes and before/after snapshots remain unchanged. */
+  | "line-endings-normalized"
+  /** The text diff could not be completed within safe input / computation limits. */
+  | "diff-too-complex"
+  /** The list exhausted its shared budget; opening the detail gets a separate file budget. */
+  | "diff-deferred";
 
 export interface ChangeProvenanceStep {
   toolName: string;

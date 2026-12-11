@@ -551,6 +551,9 @@ const CHANGE_FLAG_KEYS: Record<NetChangeFlag, string> = {
   "failed-tool": "fileChange.flag.failedTool",
   "budget-exhausted": "fileChange.flag.budgetExhausted",
   "snapshot-expired": "fileChange.flag.snapshotExpired",
+  "line-endings-normalized": "fileChange.flag.line-endings-normalized",
+  "diff-too-complex": "fileChange.flag.diff-too-complex",
+  "diff-deferred": "fileChange.flag.diff-deferred",
 };
 
 /** Why a turn's capture is incomplete; a run flag the reader does not know is shown verbatim. */
@@ -595,6 +598,8 @@ function changeUnavailableReason(detail: TurnChangeDetail | null, t: Translate):
   if (detail.flags.includes("sensitive")) return t("fileChange.reason.sensitive");
   if (detail.flags.includes("snapshot-expired")) return t("fileChange.reason.expired");
   if (detail.flags.includes("out-of-scope")) return t("fileChange.reason.outOfScope");
+  if (detail.flags.includes("diff-too-complex")) return t("fileChange.reason.diffTooComplex");
+  if (detail.flags.includes("diff-deferred")) return t("fileChange.reason.diffDeferred");
   if (detail.flags.includes("interrupted")) return t("fileChange.reason.interrupted");
   if (detail.flags.includes("budget-exhausted")) return t("fileChange.reason.budget");
   if (detail.status === "binary") return t("fileChange.reason.binary");
@@ -796,13 +801,13 @@ export function ChangeBody({ change, filePath, diffStyle, theme, wrap, onOpenCur
       ) : diffInput?.kind === "patch" ? (
         <FileChangeDiff input={diffInput} diffStyle={diffStyle} theme={theme} wrap={wrap} virtualized className="file-change-virtualizer file-change-diff" onReady={onReady} />
       ) : detail?.before && detail.status !== "added" ? (
-        <details className="file-change-snapshot" open>
+        <details className="file-change-snapshot" open={!detail.flags.includes("diff-too-complex")}>
           <summary>{t("fileChange.beforeSnapshot")}</summary>
           <pre>{detail.before.contents}</pre>
         </details>
       ) : null}
       {detail?.afterText && !detail.fileDiff ? (
-        <details className="file-change-snapshot" open>
+        <details className="file-change-snapshot" open={!detail.flags.includes("diff-too-complex")}>
           <summary>{detail.status === "post-only" ? t("fileChange.writtenContent") : t("fileChange.afterSnapshot")}</summary>
           <pre>{detail.afterText}</pre>
         </details>

@@ -9,7 +9,7 @@
 import path from "path";
 import type { SessionEntry } from "../types";
 import { getEntryTurnAnchors } from "./turn-anchors.mjs";
-import { computeNetChange } from "./net-change";
+import { computeNetChange, createDiffBudget, type DiffBudget } from "./net-change";
 import { legacyChangesForTurn } from "./legacy";
 import type { FileChangeRecord, FileChangeSessionFile, SessionChangeList, TurnChangeDetail, TurnChangeList, TurnChangeSummary } from "./types";
 
@@ -120,8 +120,8 @@ function recordFlags(record: FileChangeRecord, files: FileChangeSessionFile[]): 
   return run?.flags ?? [];
 }
 
-function summarizeCaptured(records: FileChangeRecord[], source: SessionChangeSource, flags: string[]): TurnChangeSummary {
-  const net = computeNetChange(records, source.readText);
+function summarizeCaptured(records: FileChangeRecord[], source: SessionChangeSource, flags: string[], diffBudget: DiffBudget): TurnChangeSummary {
+  const net = computeNetChange(records, source.readText, { diffBudget });
   flags.push(...records.flatMap((record) => recordFlags(record, source.records.map((item) => item.file).filter((file): file is FileChangeSessionFile => Boolean(file)))));
   if (!net) {
     return { path: records[0].path, status: "unavailable", added: 0, removed: 0, flags: [], source: "captured" };
@@ -187,7 +187,7 @@ export function resetSessionChangeListCacheForTests() {
   listCache.clear();
 }
 
-export function listSessionChanges(source: SessionChangeSource): SessionChangeList {
+export function listSessionChanges(source: SessionChangeSource, options: { diffBudget?: DiffBudget } = {}): SessionChangeList {
   const key = listCacheKey(source);
   const cached = listCache.get(key);
   if (cached && snapshotsPresent(cached.hashes, source)) {
@@ -195,9 +195,13 @@ export function listSessionChanges(source: SessionChangeSource): SessionChangeLi
     return { ...cached.list, store: { ...cached.list.store } };
   }
   listCache.delete(key);
-  const list = computeSessionChanges(source);
-  if (listCache.size >= LIST_CACHE_LIMIT) listCache.delete(listCache.keys().next().value as string);
-  listCache.set(key, { list, hashes: citedHashes(source) });
+  const list = computeSessionChanges(source, options.diffBudget ?? createDiffBudget());
+  // A request budget is not a property of the snapshots. A later list/detail may
+  // finish the remaining files; never cache a partial budget-limited list as final.
+  if (!list.turns.some((turn) => turn.changes.some((change) => change.flags.includes("diff-deferred")))) {
+    if (listCache.size >= LIST_CACHE_LIMIT) listCache.delete(listCache.keys().next().value as string);
+    listCache.set(key, { list, hashes: citedHashes(source) });
+  }
   return { ...list, store: { ...list.store } };
 }
 
@@ -221,7 +225,7 @@ function snapshotsPresent(hashes: Set<string>, source: SessionChangeSource): boo
   return true;
 }
 
-function computeSessionChanges(source: SessionChangeSource): SessionChangeList {
+function computeSessionChanges(source: SessionChangeSource, diffBudget: DiffBudget): SessionChangeList {
   const branch = resolveBranch(source.entries, source.leafId);
   const turns = splitIntoTurns(branch.entries);
   const entryTurns = turnMap(turns);
@@ -252,7 +256,7 @@ function computeSessionChanges(source: SessionChangeSource): SessionChangeList {
     const changes: TurnChangeSummary[] = [];
     if (records.length > 0) {
       anyCaptured = true;
-      for (const group of groupRecordsByPath(records).values()) changes.push(summarizeCaptured(group, source, flags));
+      for (const group of groupRecordsByPath(records).values()) changes.push(summarizeCaptured(group, source, flags, diffBudget));
     } else {
       for (const legacy of legacyChangesForTurn(turn.entries, source.cwd)) {
         changes.push({ path: legacy.path, status: legacy.kind, added: legacy.added, removed: legacy.removed, flags: [], source: "legacy" });
@@ -289,8 +293,8 @@ export function turnChangeDetail(source: SessionChangeSource, anchorEntryId: str
     });
   const group = groupRecordsByPath(records).get(targetPath);
   if (group && group.length > 0) {
-    const flags: string[] = [];
-    const summary = summarizeCaptured(group, source, flags);
+    const flags = group.flatMap((record) => recordFlags(record, files));
+    // One parse per detail, with its own full file budget (not a list's exhausted budget).
     const net = computeNetChange(group, source.readText);
     if (!net) return null;
     // Only a change with both sides readable offers text: a sensitive or
@@ -301,7 +305,7 @@ export function turnChangeDetail(source: SessionChangeSource, anchorEntryId: str
     return {
       path: net.path,
       anchorEntryId,
-      status: summary.status,
+      status: net.status,
       added: net.added,
       removed: net.removed,
       flags: net.flags,
