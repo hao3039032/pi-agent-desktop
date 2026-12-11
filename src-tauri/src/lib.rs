@@ -20,6 +20,8 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, Url};
 mod logging;
 mod native_prefs;
 mod shell;
+#[cfg(feature = "custom-protocol")]
+mod server_recovery;
 mod update_http;
 mod update_install;
 mod update_proxy;
@@ -687,75 +689,6 @@ fn server_identity_matches(address: SocketAddr, expected_instance_id: &str) -> b
     .is_ok()
 }
 
-/// How often the monitor checks the server, and how many failed probes in a
-/// row count as "not answering". A probe waits at most ~1.2 s, so a blocked
-/// event loop is reported roughly 10 s after it stops responding.
-#[cfg(feature = "custom-protocol")]
-const SERVER_MONITOR_INTERVAL: Duration = Duration::from_secs(5);
-#[cfg(feature = "custom-protocol")]
-const SERVER_UNRESPONSIVE_AFTER: u32 = 2;
-
-/// Watches the packaged server and records what happened in `desktop.log`:
-/// the process dying on its own (with its exit status) and the process staying
-/// alive but no longer answering HTTP, which is what a hung UI looks like from
-/// the outside. Observation only: nothing is restarted or killed here.
-#[cfg(feature = "custom-protocol")]
-fn spawn_server_monitor(app: AppHandle, address: SocketAddr, instance_id: String) {
-    let _ = thread::Builder::new()
-        .name("server-monitor".into())
-        .spawn(move || {
-            let mut failures = 0_u32;
-            let mut first_failure: Option<Instant> = None;
-            loop {
-                thread::sleep(SERVER_MONITOR_INTERVAL);
-                let Some(server) = app.try_state::<DesktopServer>() else {
-                    return;
-                };
-                match server.try_wait_child() {
-                    Ok(None) => {}
-                    Ok(Some(status)) => {
-                        desktop_log(
-                            &app,
-                            &format!("server process exited unexpectedly ({status}); see server.log"),
-                        );
-                        return;
-                    }
-                    Err(error) => {
-                        desktop_log(&app, &format!("server status check failed: {error}"));
-                        return;
-                    }
-                }
-
-                if server_identity_matches(address, &instance_id) {
-                    if let Some(since) = first_failure.take() {
-                        if failures >= SERVER_UNRESPONSIVE_AFTER {
-                            desktop_log(
-                                &app,
-                                &format!(
-                                    "server answering again after {:.1}s",
-                                    since.elapsed().as_secs_f32()
-                                ),
-                            );
-                        }
-                    }
-                    failures = 0;
-                } else {
-                    failures += 1;
-                    let since = *first_failure.get_or_insert_with(Instant::now);
-                    if failures == SERVER_UNRESPONSIVE_AFTER {
-                        desktop_log(
-                            &app,
-                            &format!(
-                                "server process is alive but not answering ({failures} probes failed over {:.1}s)",
-                                since.elapsed().as_secs_f32()
-                            ),
-                        );
-                    }
-                }
-            }
-        });
-}
-
 #[cfg(feature = "custom-protocol")]
 fn wait_for_server(
     child: &mut Child,
@@ -890,7 +823,7 @@ fn start_packaged_server(
     // Spawn lives in a closure so the slow-start retry can launch a fresh
     // server process (a cold first attempt often leaves the child wedged or
     // merely slow; a respawn under a bigger budget succeeds on slow machines).
-    let spawn_server = || -> io::Result<(Child, SocketAddr)> {
+    let spawn_server = || -> io::Result<(Child, SocketAddr, Command)> {
         // The log handles are consumed by Stdio; reopen for every spawn.
         let stdout = OpenOptions::new()
             .create(true)
@@ -938,7 +871,7 @@ fn start_packaged_server(
 
         let child = command.spawn()?;
         let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-        Ok((child, address))
+        Ok((child, address, command))
     };
 
     let timeout = if launched_at_login() {
@@ -946,7 +879,7 @@ fn start_packaged_server(
     } else {
         SERVER_START_TIMEOUT
     };
-    let (mut child, mut address) = spawn_server()?;
+    let (mut child, mut address, mut command) = spawn_server()?;
     if let Err(first_error) =
         wait_for_server(&mut child, address, desktop_instance_id, &log_path, timeout)
     {
@@ -960,7 +893,7 @@ fn start_packaged_server(
         );
         DesktopServer::running(child).stop();
 
-        let (mut retry_child, retry_address) = spawn_server()?;
+        let (mut retry_child, retry_address, retry_command) = spawn_server()?;
         match wait_for_server(
             &mut retry_child,
             retry_address,
@@ -971,6 +904,7 @@ fn start_packaged_server(
             Ok(()) => {
                 child = retry_child;
                 address = retry_address;
+                command = retry_command;
             }
             Err(retry_error) => {
                 DesktopServer::running(retry_child).stop();
@@ -989,7 +923,7 @@ fn start_packaged_server(
     }
 
     let url = format!("http://127.0.0.1:{}", address.port()).parse()?;
-    Ok((url, DesktopServer::running(child)))
+    Ok((url, DesktopServer::restartable(child, command)))
 }
 
 #[cfg(all(test, feature = "custom-protocol"))]
@@ -1610,19 +1544,20 @@ pub fn run() {
                 ),
             );
             app.manage(server);
-            #[cfg(feature = "custom-protocol")]
-            if let Some(port) = url.port() {
-                spawn_server_monitor(
-                    app.handle().clone(),
-                    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
-                    server_instance_id.clone(),
-                );
-            }
             // Clear stale webview caches when the app version changed since the
             // last successful launch (fixes WebKitGTK loading stale hashed
             // Next.js assets after an upgrade).
             reconcile_webview_cache_for_version(app.handle());
-            let window = build_window(app.handle(), url)?;
+            let window = build_window(app.handle(), url.clone())?;
+            #[cfg(feature = "custom-protocol")]
+            if let Some(port) = url.port() {
+                server_recovery::spawn_monitor(
+                    app.handle().clone(),
+                    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+                    server_instance_id.clone(),
+                    url,
+                );
+            }
             // Safety net: whatever the page does, the hidden window appears.
             schedule_reveal_deadline(app.handle());
             if launched_at_login() {

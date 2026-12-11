@@ -38,7 +38,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-#[cfg(any(windows, test))]
 use tauri::Manager;
 use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
@@ -1299,15 +1298,28 @@ pub async fn install_available_update<R: Runtime>(
 }
 
 /// Stop the bundled Node server (and its child process tree) before the
-/// Windows updater launches the NSIS installer and calls `std::process::exit(0)`,
-/// then run Tauri's default `cleanup_before_exit()` that our `on_before_exit`
-/// hook replaced.
+/// Windows updater launches the NSIS installer and calls `std::process::exit(0)`.
+/// The hook runs BEFORE ShellExecuteW, which can fail and return without exit.
+/// Keep recovery permitted under the install pause, and do not call Tauri's
+/// destructive cleanup_before_exit here (it clears tray/resources and hides
+/// Windows windows even if installer launch fails). Success exits immediately;
+/// the OS releases this process's native resources then.
 #[cfg(any(windows, test))]
 fn cleanup_before_update_exit<R: Runtime>(app: &AppHandle<R>) {
     if let Some(server) = app.try_state::<crate::shell::DesktopServer>() {
-        server.stop();
+        server.stop_for_update();
     }
-    app.cleanup_before_exit();
+}
+
+fn install_with_recovery_pause<R: Runtime, E>(
+    app: &AppHandle<R>,
+    install: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    let server = app.try_state::<crate::shell::DesktopServer>();
+    let recovery_pause = server.as_ref().map(|server| server.pause_recovery());
+    install()?;
+    if let Some(pause) = recovery_pause { pause.commit(); }
+    Ok(())
 }
 
 async fn run_install<R: Runtime>(
@@ -1348,9 +1360,9 @@ async fn run_install<R: Runtime>(
 
     // The bytes are verified at this point. Installation is local: on Windows
     // the installer takes over and the process exits, elsewhere the caller
-    // relaunches.
-    update
-        .install(&bytes)
+    // relaunches. Serialize with recovery before any payload is replaced. On
+    // failure the pause drops; on success it stays until desktop relaunch.
+    install_with_recovery_pause(app, || update.install(&bytes))
         .map_err(|error| UpdateFailure::new("install", error.to_string()))?;
 
     Ok(InstallOutcome {
@@ -2338,6 +2350,52 @@ mod install_behavior_tests {
         assert!(relay_authorization(&UpdateRoute::Lw, None).is_none());
     }
 
+    #[cfg(feature = "custom-protocol")]
+    #[test]
+    fn failed_installer_handover_recovers_but_success_and_real_quit_do_not() {
+        use crate::shell::{DesktopServer, RestartResult};
+        struct ResourceSentinel(Arc<AtomicBool>);
+        impl tauri::Resource for ResourceSentinel {}
+        impl Drop for ResourceSentinel {
+            fn drop(&mut self) { self.0.store(true, Ordering::SeqCst); }
+        }
+        let app = mock_app();
+        let resources_cleared = Arc::new(AtomicBool::new(false));
+        app.resources_table().add(ResourceSentinel(Arc::clone(&resources_cleared)));
+        let mut command = std::process::Command::new(std::env::var_os("PI_RECOVERY_TEST_NODE").unwrap_or_else(|| "node".into()));
+        command.args(["-e", "setInterval(() => {}, 1000)"])
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(unix)]
+        { use std::os::unix::process::CommandExt; command.process_group(0); }
+        #[cfg(windows)]
+        { use std::os::windows::process::CommandExt; command.creation_flags(crate::CREATE_NO_WINDOW); }
+        let child = command.spawn().unwrap();
+        app.manage(DesktopServer::restartable(child, command));
+        let server = app.state::<DesktopServer>();
+
+        let failed = install_with_recovery_pause(app.handle(), || {
+            cleanup_before_update_exit(app.handle());
+            assert!(server.recovery_paused());
+            assert!(!server.is_stopping());
+            assert_eq!(server.restart("too-early").unwrap(), RestartResult::Paused);
+            Err::<(), _>("ShellExecuteW failed after pre-exit cleanup")
+        });
+        assert!(failed.is_err());
+        assert!(!resources_cleared.load(Ordering::SeqCst), "failed installer launch must leave Tauri UI resources intact");
+        assert!(!server.recovery_paused());
+        assert!(server.recovery_reason().unwrap().is_some(), "monitor must notice the absent child");
+        assert_eq!(server.restart("after-failed-install").unwrap(), RestartResult::Started);
+
+        install_with_recovery_pause(app.handle(), || {
+            cleanup_before_update_exit(app.handle());
+            Ok::<(), ()>(())
+        }).unwrap();
+        assert!(server.recovery_paused());
+        assert_eq!(server.restart("after-success").unwrap(), RestartResult::Paused);
+        server.stop();
+        assert_eq!(server.restart("after-real-quit").unwrap(), RestartResult::Stopped);
+    }
+
     #[test]
     fn cleanup_before_update_exit_stops_managed_desktop_server() {
         use tauri::Manager as _;
@@ -2370,8 +2428,8 @@ mod install_behavior_tests {
 
         cleanup_before_update_exit(app.handle());
 
-        // `DesktopServer::stop()` takes the child out of state and terminates
-        // its process tree. On Windows `stop()` waits synchronously; on Unix
+        // Pre-install cleanup takes the child out of state and terminates
+        // its process tree. On Windows it waits synchronously; on Unix
         // the reaper thread finishes shortly after SIGTERM.
         assert!(
             app.state::<crate::shell::DesktopServer>()
