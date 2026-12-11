@@ -285,6 +285,11 @@ test("the distro release stages the pi CLI by target triple through the shared s
   assert.match(workflow, /node scripts\/pi-cli-release\.mjs/);
   assert.match(workflow, /--target "\$\{\{ matrix\.target \}\}"/);
   assert.match(workflow, /--github-env "\$GITHUB_ENV"/);
+  // A target-specific archive must also be the SDK version we tested, not the script's
+  // moving latest default (which otherwise makes an exact npm pin ineffective in the app).
+  assert.ok(workflow.includes('require("./package.json").dependencies["@earendil-works/pi-coding-agent"]'));
+  assert.ok(workflow.includes('[[ "$pi_version" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]'));
+  assert.match(workflow, /--base "https:\/\/github\.com\/earendil-works\/pi\/releases\/download\/v\$pi_version"/);
   // prepare-desktop stages the WHOLE distribution (wasm, theme), not just the
   // executable: the download step exports the directory it extracted into.
   assert.match(workflow, /PI_CLI_DISTRIBUTION_DIR: \$\{\{ env\.PI_CLI_DISTRIBUTION_DIR \}\}/);

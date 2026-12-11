@@ -196,8 +196,12 @@ jobs:
         # resolvePiExecutable() probes for it.
         shell: bash
         run: |
+          # Ship the same pi version as the tested SDK, never a moving latest release.
+          pi_version="$(node -p 'require("./package.json").dependencies["@earendil-works/pi-coding-agent"]')"
+          [[ "$pi_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "pi must be pinned to an exact release"; exit 1; }
           node scripts/pi-cli-release.mjs \
             --target "${{ matrix.target }}" \
+            --base "https://github.com/earendil-works/pi/releases/download/v$pi_version" \
             --download-dir "$RUNNER_TEMP/pi-cli" \
             --github-env "$GITHUB_ENV"
 

@@ -99,7 +99,7 @@
 ## 发版流程
 
 1. 改动 distro 层（模型表、扩展包列表、PortableGit 版本等）后：把 `distro/distro.json` 的 `revision` +1。只改**种子内容**（例如 `subagentTools`）时不必为了迁移本身 +1：`seedVersion` 是对整份 `distro.json` 取的哈希，变化后已有安装在下次启动就会跑那次一次性迁移；`revision` 只在要发布一个重建版本时 +1。`revision` 按上游版本分别计数：合并上游后版本变了就重置为 1（`distro-sync.yml` 自动执行 `scripts/distro-reset-revision.mjs` 并并入 merge commit），所以 0.4.805 之后同步到 0.5.2，下一个版本是 0.5.201 而不是 0.5.206；上游版本不变时才需要手动 +1。手动 `git merge <上游tag>` 解冲突后自己跑一次 `node scripts/distro-reset-revision.mjs`（默认以 HEAD^1 为合并前基线）并把改动并入 merge commit。上游 `X.Y.0` 版本用 prerelease 后缀编码：`X.Y.0-rev.R`（如 0.6.0 → 0.6.0-rev.1），因为 `X.Y.(0×100+R)` 会撞上上游自己的 patch 号；后缀按 semver 排序，升级链依然单调（0.5.209 < 0.6.0-rev.1 < … < 0.6.0-rev.99 < 0.6.101），Tauri 更新器默认就是纯 semver 比较；
-2. 手动触发 `distro-release.yml`，或等 `distro-sync.yml` 在上游发新 release 后自动触发；
+2. 手动触发 `distro-release.yml`，或等 `distro-sync.yml` 在上游发新 release 后自动触发。正式发行的 pi CLI 下载地址按 `package.json` 中精确固定的 `@earendil-works/pi-coding-agent` 版本选取（`releases/download/v<版本>`），不使用下载脚本默认的 `latest`；归档仍按目标架构挑选，并核对同一发版的 `SHA256SUMS`。本次上游 0.9.1 + revision 1 对应 LW **0.9.101**，SDK 与随包 CLI 均指定 **1.9.1**；
 3. 全部目标构建成功后 draft 自动转正；部分失败保持 draft，会在 job summary 里报警，不要手工发布。
 
 ## macOS Runner 选择与容量不足
