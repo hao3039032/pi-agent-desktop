@@ -509,10 +509,12 @@ Session starts, tool-policy restarts and chat-unlock writes share the per-sessio
   consumers, clears the running set, and closes SSE. The client clears busy states
   and closes its EventSource before shutdown can auto-reconnect and respawn the
   failed process. Stop/steer/follow-up control requests never start a dead session.
-- Stop awaits the CLI's `clear_queue` receipt before aborting, never the event-maintained host queue mirror (`RpcAgentSession.clearQueue()` is async; the wrapper also accepts the in-process SDK's synchronous return). Queue-command errors propagate. Parked prompts cannot flush while Stop awaits either reply; a failed clear leaves them intact, and a successful clear followed by a failed abort keeps the receipt visible and recoverable through a retry or Recall. Only successful abort/Recall consumes those texts and the parked admissions. Tests use the real CLI adapter with a delayed fake client, including compaction ending during the wait.
+- Stop awaits the CLI's `clear_queue` receipt before aborting, never the event-maintained host queue mirror (`RpcAgentSession.clearQueue()` is async; the wrapper also accepts the in-process SDK's synchronous return). Queue-command errors propagate. Parked prompts cannot flush while Stop awaits either reply; a failed clear leaves them intact, and a successful clear followed by a failed abort keeps the receipt visible and recoverable through a retry or Recall. That failed Stop's parked items carry a per-item `recallOnly` hold; the in-flight pause always ends, so a later run's new compaction messages still flush normally. Only successful abort/Recall consumes the protected texts and parked admissions. Tests use the real CLI adapter with a delayed fake client, including compaction ending during the wait.
 - Stop displays a pending state, deduplicates clicks, and reports failure instead
-  of only logging to the console. The RPC has a 30-second deadline and the HTTP
-  wait a 35-second deadline. A server-confirmed Stop failure carries a runtime
+  of only logging to the console. `lib/agent-command-timeouts.ts` shares the CLI's
+  30-second per-control-RPC budget with the browser: Stop's HTTP wait covers both
+  sequential clear/abort replies plus 5 seconds (65 seconds); shell Stop waits
+  one RPC plus that margin (35 seconds). A server-confirmed Stop failure carries a runtime
   instance id; only explicit confirmation may force-kill that same CLI process.
   A replacement instance is rejected. Other sessions and the app are not killed;
   background work owned by the terminated CLI may be interrupted. This is not a

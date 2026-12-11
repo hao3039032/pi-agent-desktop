@@ -3,6 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { Script } from 'node:vm';
 import ts from 'typescript';
+import { BASH_STOP_REQUEST_TIMEOUT_MS, CLI_CONTROL_TIMEOUT_MS, STOP_REQUEST_TIMEOUT_MS } from '../lib/agent-command-timeouts.ts';
 const source = ts.createSourceFile('hook.tsx', readFileSync(new URL('./useAgentSession.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function compile(name) {
   function find(node) {
@@ -30,7 +31,7 @@ function harness() {
     setContextUsage(v) { state.usage = v; },
     addNotice(v) { state.notices.push(v); }, t: (key, args) => key + JSON.stringify(args ?? {}),
     reconcileAgentState() { state.reconciles++; },
-    AbortSignal, AgentCommandError,
+    AbortSignal, AgentCommandError, BASH_STOP_REQUEST_TIMEOUT_MS, STOP_REQUEST_TIMEOUT_MS,
     sendAgentCommand(sid, command) { state.sends++; state.command = command.type; state.sid = sid; return new Promise((resolve, reject) => { state.resolve = resolve; state.reject = reject; }); },
   };
   globals.abortSessionRuntime = abortRuntimeScript.runInNewContext(globals);
@@ -61,6 +62,33 @@ test('Stop hands the queue texts the server recalled back to the composer and cl
   assert.equal(h.state.reconciles, 1);
   assert.equal(h.state.notices.length, 0);
 });
+test('Stop waits for both CLI RPC steps before the browser deadline', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness(); const restored = [];
+  assert.ok(STOP_REQUEST_TIMEOUT_MS > 2 * CLI_CONTROL_TIMEOUT_MS);
+  assert.ok(BASH_STOP_REQUEST_TIMEOUT_MS > CLI_CONTROL_TIMEOUT_MS);
+  h.globals.AbortSignal = { timeout(ms) {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new Error('HTTP Stop deadline')), ms);
+    return controller.signal;
+  } };
+  h.globals.opts.chatInputRef = { current: { prependText(text) { restored.push(text); } } };
+  h.globals.sendAgentCommand = (_sid, _command, { signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    // clear_queue and abort each reply in 20 seconds, below their 30-second deadlines.
+    setTimeout(() => setTimeout(() => resolve({ steering: ['retained text'], followUp: [] }), 20_000), 20_000);
+  });
+  const pending = h.abort();
+  t.mock.timers.tick(20_000);
+  t.mock.timers.tick(15_001);
+  await Promise.resolve();
+  assert.equal(h.state.pending, true, 'the old 35-second timeout must not abandon a valid two-step Stop');
+  t.mock.timers.tick(4_999);
+  await pending;
+  assert.deepEqual(restored, ['retained text']);
+  assert.equal(h.state.notices.length, 0);
+});
+
 test('late Stop failure after switching away and back cannot touch current UI', async () => {
   const h = harness();
   const pending = h.abort();

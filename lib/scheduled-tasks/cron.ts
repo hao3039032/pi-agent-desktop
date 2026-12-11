@@ -168,11 +168,17 @@ function lastSlotAtOrBefore(schedule: Schedule, at: Date): Date | null {
     if (first && first.getTime() <= atMs) lo = first;
   }
   if (!lo) return null;
-  // Every slot after `lo` and at or before `at` lies at or before `hi`.
+  // Midpoints accelerate sparse searches; only next(lo) against the original `at`
+  // proves the newest slot (a DST midpoint is not a reliable upper bound).
   let hi = atMs;
   for (;;) {
     const next = schedule.next(lo);
-    if (!next || next.getTime() > hi) return lo;
+    if (!next || next.getTime() > atMs) return lo;
+    // A midpoint inside Lord Howe's repeated half hour can skip a slot that
+    // next(lo) still reaches (croner chooses the second occurrence there). So
+    // `hi` is only a search hint, not proof that all later slots exceed `at`.
+    // Always follow that next slot, and reopen a discarded interval if needed.
+    if (next.getTime() > hi) hi = atMs;
     lo = next;
     const mid = Math.floor((lo.getTime() + hi) / 2);
     const probe = schedule.next(new Date(mid));

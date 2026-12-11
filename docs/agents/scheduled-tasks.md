@@ -41,8 +41,11 @@ d  does not count against the task, and a run past its time limit is aborted.
   slot already there), and a repeated local time runs once. croner 10.0.1's `nextRuns()` lists
   the merged instant twice, its `nextRun()` from inside a repeated hour can go back before
   `from`, and its backward search can land after the reference, so every helper in `cron.ts`
-  goes through `nextSlot()` and treats `previousRuns()` as a hint checked against it. Do not
-  call croner's `nextRuns()` / `previousRuns()` directly.
+  goes through `nextSlot()` and treats `previousRuns()` as a hint checked against it. The
+  fallback's binary-search bound is likewise only a hint: a midpoint inside Lord Howe's
+  repeated half hour can skip a second-occurrence slot still reached from the earlier
+  slot. It finishes only when the next slot exceeds the original reference, reopening
+  a discarded interval if necessary. Do not call croner's `nextRuns()` / `previousRuns()` directly.
 - Errors in the reader's language: a validation error carries `key` and `params` (`scheduled.error.*`)
   and the API returns them; a run's own errors carry `errorCode` / `errorParams` (`RunErrorCode`:
   `time-limit`, `interrupted`, `stopped`, `cwd-missing`), turned into text by `describeRunError()`

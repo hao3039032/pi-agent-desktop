@@ -16,6 +16,7 @@ import { isBlockingExtensionUiRequest } from "@/lib/browser-notifications";
 import { normalizeToolCalls } from "@/lib/normalize";
 import { attachmentAwareTitle, splitAttachedFiles } from "@/lib/chat-attachments";
 import { AgentCommandError, isPromptRejectedError, sendAgentCommand } from "@/lib/agent-client";
+import { BASH_STOP_REQUEST_TIMEOUT_MS, STOP_REQUEST_TIMEOUT_MS } from "@/lib/agent-command-timeouts";
 import { mergeComposerQueueSnapshot, type ComposerQueueActionResult, type PendingComposerMessage } from "@/lib/composer-queue-types";
 import { fetchWithDeadline, fetchWithRetry } from "@/lib/fetch-timeout";
 import { SESSION_READ_TIMEOUT_MS, SESSION_READ_SLOW_MS, readSessionResponse, type SessionLoadPhase } from "@/lib/session-load";
@@ -2580,7 +2581,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setStopPending(true);
     const current = () => sessionIdRef.current === sid && sessionGenerationRef.current === generation && stopRequestRef.current === request;
     try {
-      const recalled = await sendAgentCommand<{ steering?: string[]; followUp?: string[] } | null>(sid, { type }, { signal: AbortSignal.timeout(35_000) });
+      const recalled = await sendAgentCommand<{ steering?: string[]; followUp?: string[] } | null>(sid, { type }, { signal: AbortSignal.timeout(type === "abort" ? STOP_REQUEST_TIMEOUT_MS : BASH_STOP_REQUEST_TIMEOUT_MS) });
       if (current() && type === "abort" && recalled) {
         // Stop takes pi's queued messages back for the composer, as Esc does in pi's TUI, with
         // the prompts parked behind a compaction. The server's queue_update only reaches us while

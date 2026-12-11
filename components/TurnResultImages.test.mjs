@@ -69,7 +69,9 @@ test("gallery bounds large batches and preserves partial-error images", () => {
 
 test("the turn owner is independent of final-answer availability and uses the existing render-window slot", async () => {
   const source = await readFile(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
-  assert.match(source, /messages\.slice\(userIdx \+ 1, endIdx\)/);
+  // A custom model-image may itself open the displayed turn, so the gallery includes its anchor.
+  assert.match(source, /messages\.slice\(groupStartIdx, endIdx\)/);
+  assert.match(source, /messageKeys\.slice\(groupStartIdx, endIdx\)/);
   assert.match(source, /if \(streamingMessage\) turnMessages\.push\(streamingMessage\)/);
   assert.match(source, /if \(processViews\.length > 0 \|\| turnImages\.length > 0\)/);
   assert.match(source, /<TurnImageOwner[^>]+>[\s\S]*?<ProcessDetailsGroup key=\{finalAnswerMessage \? "answered" : "unanswered"\}[\s\S]*?<\/TurnImageOwner>/);

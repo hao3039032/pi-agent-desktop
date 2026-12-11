@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { Script } from 'node:vm';
 import ts from 'typescript';
 import { createJiti } from 'jiti';
+import { BASH_STOP_REQUEST_TIMEOUT_MS, STOP_REQUEST_TIMEOUT_MS } from '../lib/agent-command-timeouts.ts';
 
 const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() } });
 const { splitAttachedFiles } = await jiti.import('../lib/chat-attachments.ts');
@@ -29,7 +30,7 @@ function harness() {
   const sent = [], restored = [], notices = [];
   const env = {
     console: { error() {} }, promptPreparingRef: ref(null), setPromptPreparing() {}, pendingPromptSubmissionRef: ref(null),
-    AbortSignal, DOMException, PROMPT_ADMISSION_TIMEOUT_MS: 130_000, t: key => key, stopRequestRef: ref(null),
+    AbortSignal, DOMException, BASH_STOP_REQUEST_TIMEOUT_MS, STOP_REQUEST_TIMEOUT_MS, PROMPT_ADMISSION_TIMEOUT_MS: 130_000, t: key => key, stopRequestRef: ref(null),
     setStopPending() {}, setForceStopTarget() {}, settleUiStage() { env.agentRunningRef.current = false; },
     waitForPromptSettlement() {},
     sessionHookMountedRef: ref(true), sessionGenerationRef: ref(1), submissionGeneration: 1, sessionIdRef: ref('A'),

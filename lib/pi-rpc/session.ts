@@ -13,6 +13,7 @@
 
 import type { ContextUsage, ModelLike, NavigateTreeOptions, NavigateTreeResult, PiAgentMessage, SessionStatsInfo, ToolInfo } from "../pi-types";
 import type { PiRpcClient, PiRpcRecord } from "./client";
+import { CLI_CONTROL_TIMEOUT_MS } from "../agent-command-timeouts";
 
 export class PiRpcUnsupportedError extends Error {
   constructor(member: string, milestone: string) {
@@ -417,13 +418,13 @@ export class RpcAgentSession {
   }
 
   async abort(): Promise<void> {
-    await this.client.command("abort", {}, 30_000);
+    await this.client.command("abort", {}, CLI_CONTROL_TIMEOUT_MS);
   }
 
   async clearQueue(): Promise<QueuesSnapshot> {
     // Only the child knows what was queued at the instant of the clear. Its stdout queue
     // events can lag behind that boundary; the host mirror is never a recall receipt.
-    const cleared = await this.client.command<QueuesSnapshot>("clear_queue", {}, 30_000);
+    const cleared = await this.client.command<QueuesSnapshot>("clear_queue", {}, CLI_CONTROL_TIMEOUT_MS);
     if (!cleared || !Array.isArray(cleared.steering) || !Array.isArray(cleared.followUp)
       || !cleared.steering.every((text) => typeof text === "string")
       || !cleared.followUp.every((text) => typeof text === "string")) {
@@ -527,7 +528,7 @@ export class RpcAgentSession {
   }
 
   async abortBash(): Promise<void> {
-    await this.client.command("abort_bash", {}, 30_000);
+    await this.client.command("abort_bash", {}, CLI_CONTROL_TIMEOUT_MS);
   }
 
   /**

@@ -179,6 +179,8 @@ type ParkedPrompt = {
   settle: () => void;
   /** A flush is waiting for its admission; it stays a queue row (Recall, Stop) until then. */
   delivering?: boolean;
+  /** A failed Stop protected this unsent item; only Recall or a successful Stop takes it back. */
+  recallOnly?: boolean;
 };
 
 /** What Recall and Stop hand back to the composer: the texts by queue, and the parked prompts' images. */
@@ -578,8 +580,9 @@ export class AgentSessionWrapper {
   private pendingPromptPreview: { text: string; timestamp: number } | null = null;
   // Prompts waiting for the running compaction to finish (ParkedPrompt above).
   private parkedDuringCompaction: ParkedPrompt[] = [];
-  // Stop must not deliver parked prompts while it awaits the CLI's clear/abort replies.
-  private parkedQueuePausedForStop = false;
+  // Pause only while Stop awaits replies; protected items carry recallOnly across a failure,
+  // rather than leaving a global pause that strands new compaction messages in later runs.
+  private parkedStopWaits = 0;
   // A successful clear followed by a failed abort still owes these texts to the composer.
   private pendingQueueRecall: RecalledPrompts = { steering: [], followUp: [] };
   private activeMutatingCommands = 0;
@@ -1274,6 +1277,7 @@ export class AgentSessionWrapper {
   }
 
   private parkDuringCompaction(entry: ParkedPrompt): void {
+    if (this.parkedStopWaits > 0) entry.recallOnly = true;
     this.parkedDuringCompaction.push(entry);
     this.emitQueueUpdate();
   }
@@ -1305,9 +1309,9 @@ export class AgentSessionWrapper {
    * until its delivery holds admission, so Recall and Stop still take it back.
    */
   private flushParkedPrompts(): void {
-    if (this.parkedQueuePausedForStop) return;
+    if (this.parkedStopWaits > 0) return;
     for (const entry of this.parkedDuringCompaction) {
-      if (entry.delivering) continue;
+      if (entry.delivering || entry.recallOnly) continue;
       entry.delivering = true;
       void this.deliverParkedPrompt(entry);
     }
@@ -1317,7 +1321,7 @@ export class AgentSessionWrapper {
     const releaseAdmission = await this.acquirePromptAdmission();
     entry.delivering = false;
     const index = this.parkedDuringCompaction.indexOf(entry);
-    if (index === -1 || this.parkedQueuePausedForStop) {
+    if (index === -1 || this.parkedStopWaits > 0 || entry.recallOnly) {
       // Recalled or paused by Stop while it waited.
       releaseAdmission();
       return;
@@ -2163,40 +2167,41 @@ export class AgentSessionWrapper {
 
       case "abort": {
         this.stopRequested = true;
-        this.parkedQueuePausedForStop = true;
-        this.composerQueue.pause();
-        this.forceShutdownOnIdle = true;
-        // Arm the forced cleanup now: the reset above ran before this flag,
-        // and the final reset only runs once the SDK run has unwound.
-        this.resetIdleTimer();
-        // Stop must unwind extension commands that have not started the agent yet.
-        this.extensionUiAbortController.abort(new DOMException("Extension UI cancelled by Stop", "AbortError"));
-        // A prompt still waiting for MCP servers is withdrawn before it starts a run.
-        if (this.mcpPromptWait) {
-          const wait = this.mcpPromptWait;
-          wait.controller.abort();
-          await wait.done;
-        }
-        // pi's TUI clears every queue before it aborts (Esc, `restoreQueuedMessagesToEditor`)
-        // and puts the texts in the editor: left queued, a steer the stopped run would
-        // take at its next turn boundary was still sent, and the rest went out with the
-        // next prompt. Prompts parked behind a compaction come back too: Stop ends the
-        // compaction, whose end would send them.
-        const cleared = await this.inner.clearQueue();
-        this.pendingQueueRecall.steering.push(...cleared.steering);
-        this.pendingQueueRecall.followUp.push(...cleared.followUp);
-        if (cleared.steering.length || cleared.followUp.length) this.emitQueueUpdate();
+        this.parkedStopWaits += 1;
+        for (const entry of this.parkedDuringCompaction) entry.recallOnly = true;
         try {
+          this.composerQueue.pause();
+          this.forceShutdownOnIdle = true;
+          // Arm the forced cleanup now: the reset above ran before this flag,
+          // and the final reset only runs once the SDK run has unwound.
+          this.resetIdleTimer();
+          // Stop must unwind extension commands that have not started the agent yet.
+          this.extensionUiAbortController.abort(new DOMException("Extension UI cancelled by Stop", "AbortError"));
+          // A prompt still waiting for MCP servers is withdrawn before it starts a run.
+          if (this.mcpPromptWait) {
+            const wait = this.mcpPromptWait;
+            wait.controller.abort();
+            await wait.done;
+          }
+          // pi's TUI clears every queue before it aborts (Esc, `restoreQueuedMessagesToEditor`)
+          // and puts the texts in the editor: left queued, a steer the stopped run would
+          // take at its next turn boundary was still sent, and the rest went out with the
+          // next prompt. Prompts parked behind a compaction come back too: Stop ends the
+          // compaction, whose end would send them.
+          const cleared = await this.inner.clearQueue();
+          this.pendingQueueRecall.steering.push(...cleared.steering);
+          this.pendingQueueRecall.followUp.push(...cleared.followUp);
+          if (cleared.steering.length || cleared.followUp.length) this.emitQueueUpdate();
           await this.withFinalIdleReset(() => this.inner.abort());
           const recalled = this.recallParkedPrompts();
           const steering = [...this.pendingQueueRecall.steering, ...recalled.steering];
           const followUp = [...this.pendingQueueRecall.followUp, ...recalled.followUp];
           this.pendingQueueRecall = { steering: [], followUp: [] };
-          this.parkedQueuePausedForStop = false;
           if (!steering.length && !followUp.length) return null;
           this.emitQueueUpdate();
           return { steering, followUp, ...(recalled.images ? { images: recalled.images } : {}) };
         } finally {
+          this.parkedStopWaits -= 1;
           if (!this.isRunning()) this.forceShutdownOnIdle = false;
         }
       }
@@ -2432,7 +2437,6 @@ export class AgentSessionWrapper {
         const pending = this.pendingQueueRecall;
         this.pendingQueueRecall = { steering: [], followUp: [] };
         const recalled = this.recallParkedPrompts();
-        this.parkedQueuePausedForStop = false;
         this.emitQueueUpdate();
         return {
           steering: [...pending.steering, ...cleared.steering, ...recalled.steering],
