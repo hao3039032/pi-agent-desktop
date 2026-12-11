@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 
 import { dedupeNestedPackages, externalPackageSpecifiers, findNestedPiScopePackages, findStagedCopies, stageCompletePackage, stageResolvedClosure } from "./stage-package.mjs";
@@ -304,5 +306,83 @@ test("stageResolvedClosure copies the bedrock closure without clobbering hoisted
     );
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("staged file-changes diff worker executes outside the repo node_modules using the desktop staging closure", async () => {
+  const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+  const stagedRoot = await mkdtemp(join(tmpdir(), "stage-diff-worker-"));
+  try {
+    const stagedNodeModulesDir = join(stagedRoot, "node_modules");
+    const stagedFileChangesDir = join(stagedRoot, "lib", "file-changes");
+    await mkdir(stagedNodeModulesDir, { recursive: true });
+    await mkdir(stagedFileChangesDir, { recursive: true });
+
+    // Mirror prepare-desktop.mjs: copy lib/file-changes/*.mjs (excluding tests/fixtures)
+    // and stage the diff worker's runtime dependencies without shiki/source-maps.
+    const fcSource = join(repoRoot, "lib", "file-changes");
+    for (const name of await readdir(fcSource)) {
+      if (!name.endsWith(".mjs") || name.endsWith(".test.mjs") || name.endsWith(".fixture.mjs")) continue;
+      await copyFile(join(fcSource, name), join(stagedFileChangesDir, name));
+    }
+    for (const name of ["proper-lockfile", "graceful-fs", "signal-exit"]) {
+      await stageCompletePackage({
+        name,
+        sources: [join(repoRoot, "node_modules", name)],
+        stagedNodeModulesDir,
+      });
+    }
+    const diffCoreEntry = join(repoRoot, "lib", "file-changes", "diff-core.mjs");
+    await stageResolvedClosure({
+      importer: diffCoreEntry,
+      specifiers: await externalPackageSpecifiers(diffCoreEntry, ["diff", "@pierre/diffs"]),
+      sourceRoot: repoRoot,
+      stagedNodeModulesDir,
+      excludePackages: ["shiki", "@pierre/highlights", "@pierre/theme"],
+      excludeFile: (src) => src.endsWith(".map") || src.endsWith(".d.ts"),
+    });
+
+    assert.equal(existsSync(join(stagedNodeModulesDir, "shiki")), false, "browser-only shiki stays out of server staging");
+    assert.equal(existsSync(join(stagedNodeModulesDir, "@pierre", "diffs", "package.json")), true);
+    assert.equal(existsSync(join(stagedNodeModulesDir, "diff", "package.json")), true);
+
+    // Boot a clean child process from stagedRoot (isolated from repo node_modules) and run Worker(diff-worker.mjs).
+    const workerUrl = pathToFileURL(join(stagedFileChangesDir, "diff-worker.mjs")).href;
+    const script = `
+      import { Worker } from "node:worker_threads";
+      const worker = new Worker(new URL(${JSON.stringify(workerUrl)}), { execArgv: [] });
+      const ask = (task) => new Promise((resolve, reject) => {
+        const onMsg = (msg) => {
+          if (msg?.id !== task.id) return;
+          worker.off("message", onMsg);
+          worker.off("error", onErr);
+          if (msg.ok) resolve(msg.result);
+          else reject(new Error(msg.error || "failed"));
+        };
+        const onErr = (err) => { worker.off("message", onMsg); reject(err); };
+        worker.on("message", onMsg);
+        worker.once("error", onErr);
+        worker.postMessage(task);
+      });
+      const stats = await ask({ id: 1, type: "stats-captured", status: "modified", beforeText: "one\\ntwo\\n", afterText: "one\\r\\nTWO\\r\\nthree\\r\\n" });
+      const detail = await ask({ id: 2, type: "detail-captured", name: "a.txt", status: "modified", mode: "diff", beforeText: "one\\ntwo\\n", afterText: "one\\r\\nTWO\\r\\nthree\\r\\n" });
+      await worker.terminate();
+      console.log(JSON.stringify({ stats, detailAdded: detail.added, detailRemoved: detail.removed, hasDiff: Boolean(detail.fileDiff) }));
+    `;
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: stagedRoot,
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    assert.equal(run.status, 0, run.stderr || run.error?.message);
+    const parsed = JSON.parse(run.stdout.trim());
+    assert.deepEqual(parsed, {
+      stats: { status: "modified", statsStatus: "ready", added: 2, removed: 1, flags: ["line-endings-normalized"] },
+      detailAdded: 2,
+      detailRemoved: 1,
+      hasDiff: true,
+    });
+  } finally {
+    await rm(stagedRoot, { recursive: true, force: true });
   }
 });

@@ -35,7 +35,7 @@ test("two scopes shown one at a time and never blended: the Git scope opens on H
   assert.match(source, /data-turn-change=\{status\}/);
   assert.match(source, /onClick=\{\(\) => onOpenFile\(item\.path, name, intent && item\.change \? \{ change: intent \} : \{ modeHint: "diff" \}\)\}/);
   // The header's count and stats belong to the scope shown.
-  assert.match(source, /const scopeAdditions = changesScope === "git" \? gitLineStats\.additions : turnItems\.reduce/);
+  assert.match(source, /const scopeAdditions = changesScope === "git"\s*\? gitLineStats\.additions\s*: selectedTurnHasPending\s*\? 0\s*: turnItems\.reduce/);
   assert.match(tree, /if \(found\.change && intent\) onOpenFile\(found\.path, getFileName\(found\.path\), \{ change: intent \}\);\s*else onOpenFile\(found\.path, getFileName\(found\.path\), \{ modeHint: "diff" \}\);/);
 });
 

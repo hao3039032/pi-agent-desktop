@@ -105,6 +105,48 @@ function importStagedBedrock(nodePath) {
   });
 }
 
+/** Runs the staged file-changes diff worker in a real worker_threads Worker under the bundled Node. */
+function probeStagedDiffWorker(nodePath) {
+  return new Promise((resolve) => {
+    const workerUrl = pathToFileURL(join(serverDir, "lib", "file-changes", "diff-worker.mjs")).href;
+    const script = `
+      import { Worker } from "node:worker_threads";
+      const worker = new Worker(new URL(${JSON.stringify(workerUrl)}), { execArgv: [] });
+      const run = (task) => new Promise((res, rej) => {
+        const onMsg = (msg) => {
+          if (msg?.id !== task.id) return;
+          worker.off("message", onMsg);
+          worker.off("error", onErr);
+          if (msg.ok) res(msg.result);
+          else rej(new Error(msg.error || "worker failed"));
+        };
+        const onErr = (err) => { worker.off("message", onMsg); rej(err); };
+        worker.on("message", onMsg);
+        worker.once("error", onErr);
+        worker.postMessage(task);
+      });
+      try {
+        const stats = await run({ id: 1, type: "stats-captured", status: "modified", beforeText: "a\\nb\\n", afterText: "a\\r\\nB\\r\\nc\\r\\n" });
+        const detail = await run({ id: 2, type: "detail-captured", name: "f.txt", status: "modified", mode: "diff", beforeText: "a\\nb\\n", afterText: "a\\r\\nB\\r\\nc\\r\\n" });
+        if (stats.added !== 2 || stats.removed !== 1 || detail.added !== 2 || detail.removed !== 1 || !detail.fileDiff) {
+          throw new Error("unexpected worker diff output: " + JSON.stringify({ stats, detail: { added: detail.added, removed: detail.removed } }));
+        }
+        await worker.terminate();
+        process.exit(0);
+      } catch (error) {
+        console.error(error?.code ? error.code + ": " + error.message : String(error));
+        await worker.terminate().catch(() => {});
+        process.exit(1);
+      }
+    `;
+    const probe = spawn(nodePath, ["--input-type=module", "-e", script], { cwd: serverDir, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    probe.stderr.on("data", (chunk) => (stderr += chunk.toString()));
+    probe.once("error", (error) => resolve(error.message));
+    probe.once("exit", (code) => resolve(code === 0 ? null : stderr.trim().split("\n")[0] || `exit code ${code}`));
+  });
+}
+
 async function main() {
   const nodePath = NODE_CANDIDATES.find((candidate) => existsSync(candidate));
   if (!nodePath || !existsSync(join(serverDir, "server.js"))) {
@@ -126,28 +168,33 @@ async function main() {
       return;
     }
   }
-  // The capture asset reaches its engine through a relative import into
-  // lib/file-changes; a missing module fails the extension load at session
-  // start, and the host's change API reads the same store contract.
-  for (const shared of ["contract.mjs", "writer.mjs", "manifest.mjs", "capture.mjs"]) {
+  // The capture asset and the host diff worker reach their plain-ESM modules
+  // inside lib/file-changes; a missing module fails session capture or
+  // off-main-thread file-change diffs.
+  for (const shared of ["contract.mjs", "writer.mjs", "manifest.mjs", "capture.mjs", "turn-anchors.mjs", "diff-core.mjs", "diff-worker.mjs"]) {
     const staged = join(serverDir, "lib", "file-changes", shared);
     if (!existsSync(staged)) {
       fail(`the staged server is missing the file-changes module ${shared} (${staged}); prepare-desktop must stage lib/file-changes/*.mjs.`);
       return;
     }
   }
-  // The store lock the capture takes is proper-lockfile, resolved by the pi
-  // child from the staged node_modules at runtime (prepare-desktop.mjs stages
-  // it explicitly): a missing package fails the capture's module load at
-  // session start, and with it every before/after snapshot.
-  for (const name of ["proper-lockfile", "graceful-fs", "signal-exit"]) {
+  // The store lock the capture takes is proper-lockfile, and the diff worker
+  // loads diff + @pierre/diffs directly from staged node_modules at runtime.
+  for (const name of ["proper-lockfile", "graceful-fs", "signal-exit", "diff", "@pierre/diffs"]) {
     const staged = join(serverDir, "node_modules", ...name.split("/"), "package.json");
     if (!existsSync(staged)) {
-      fail(`the staged server is missing ${name}, which the file-changes capture's store lock imports (${staged}); prepare-desktop must stage proper-lockfile and its runtime dependencies.`);
+      fail(`the staged server is missing ${name}, which the file-changes runtime imports (${staged}); prepare-desktop must stage it.`);
       return;
     }
   }
-  console.log("assets: the staged child extension assets (bridge, artifacts guide, chat policy, file-changes capture) are present, with proper-lockfile for the store lock.");
+  console.log("assets: the staged child extension assets and file-changes diff worker modules/dependencies are present.");
+
+  const diffWorkerError = await probeStagedDiffWorker(nodePath);
+  if (diffWorkerError) {
+    fail(`the staged file-changes diff worker failed to run: ${diffWorkerError}`);
+    return;
+  }
+  console.log("file-changes: the staged diff worker executes stats and detail diffs in worker_threads.");
 
   const bedrockError = await importStagedBedrock(nodePath);
   if (bedrockError) {

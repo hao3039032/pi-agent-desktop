@@ -24,6 +24,7 @@ import type {
 import { getFileName, joinFilePath } from "@/lib/file-paths";
 import type { GitFileStatusKind } from "@/lib/git-types";
 import type { FileChangeIntent } from "@/lib/file-viewer-state";
+import { resolveChangeStatsStatus } from "@/lib/file-changes/stats-status";
 import type { TurnChangeSummary } from "@/lib/file-changes/types";
 import { useI18n } from "@/hooks/useI18n";
 import { useTheme } from "@/hooks/useTheme";
@@ -122,13 +123,20 @@ function relativePath(cwd: string, absolute: string): string {
 function decorationFor(item: ChangedFileItem, t: ReturnType<typeof useI18n>["t"]): FileTreeRowDecoration | null {
   if (!item.change) return null;
   const { change } = item;
+  const statsStatus = resolveChangeStatsStatus(change);
   const parts: string[] = [];
-  if (change.added > 0) parts.push(`+${change.added}`);
-  if (change.removed > 0) parts.push(`−${change.removed}`);
+  if (statsStatus === "ready") {
+    if ((change.added ?? 0) > 0) parts.push(`+${change.added}`);
+    if ((change.removed ?? 0) > 0) parts.push(`−${change.removed}`);
+  }
   const label = change.status === "unchanged" ? t("fileChange.status.unchanged")
     : change.status === "partial" ? t("fileChange.status.partial")
       : change.status === "post-only" ? t("fileChange.status.postOnly")
-        : change.status === "unavailable" || change.status === "binary" || change.status === "oversize" ? t(`fileChange.status.${change.status}`) : "";
+        : change.status === "unavailable" || change.status === "binary" || change.status === "oversize"
+          ? t(`fileChange.status.${change.status}`)
+          : statsStatus === "pending"
+            ? t(`fileChange.status.${change.status}`)
+            : "";
   if (parts.length === 0 && label) parts.push(label);
   const title = [t("changedFiles.turnChange"), ...change.flags.map((flag) => t(`fileChange.flag.${flag}`))].filter(Boolean).join(" · ");
   return parts.length > 0 ? { text: parts.join(" "), title } : { text: "·", title };

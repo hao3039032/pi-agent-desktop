@@ -9,11 +9,11 @@
  * filled from today's disk or HEAD.
  */
 import path from "path";
-import { parsePatchFiles, type FileDiffMetadata } from "@pierre/diffs";
+import type { FileDiffMetadata } from "@pierre/diffs";
 import type { AssistantContentBlock, SessionEntry, ToolResultMessage } from "../types";
 import { editPatch, rowsToUnifiedPatch } from "./patch-adapters";
-import type { LegacyChange } from "./types";
-import { diffLineCounts } from "./net-change";
+import { parseLegacyPatchDetail } from "./diff-core.mjs";
+import type { ChangeStatsStatus, LegacyChange } from "./types";
 import { isApplyPatchToolName, isEditToolName, isWriteToolName } from "../tool-names";
 import { resolveLocalFilePath } from "../file-links";
 import {
@@ -24,22 +24,7 @@ import {
   parseApplyPatchInput,
 } from "../apply-patch";
 
-function countPatch(patch: string): { added: number; removed: number; fileDiff?: FileDiffMetadata } {
-  try {
-    const parsed = parsePatchFiles(patch, { throwOnError: false });
-    const files = parsed.flatMap((entry) => entry.files);
-    let added = 0;
-    let removed = 0;
-    for (const file of files) {
-      const counts = diffLineCounts(file);
-      added += counts.added;
-      removed += counts.removed;
-    }
-    return { added, removed, fileDiff: files.length === 1 ? files[0] : undefined };
-  } catch {
-    return { added: 0, removed: 0 };
-  }
-}
+const NUMBERED_DIFF_LINE_RE = /^[+\- ]\s*\d+ /m;
 
 /** A tool-call block as the app names its fields, whether the entry was normalized or still holds pi's file names. */
 function callBlock(block: AssistantContentBlock): { toolName: string; toolCallId: string; input: Record<string, unknown>; rawInput?: string } | null {
@@ -51,14 +36,91 @@ function callBlock(block: AssistantContentBlock): { toolName: string; toolCallId
   return { toolName, toolCallId, input: input ?? {}, rawInput: typeof raw.rawInput === "string" ? raw.rawInput : undefined };
 }
 
+function hasEditPatchQuick(result: ToolResultMessage | undefined): boolean {
+  const details = result?.details;
+  if (!details || typeof details !== "object" || Array.isArray(details)) return false;
+  const record = details as { patch?: unknown; diff?: unknown };
+  if (typeof record.patch === "string" && record.patch.includes("@@")) return true;
+  if (typeof record.diff === "string" && NUMBERED_DIFF_LINE_RE.test(record.diff)) return true;
+  return false;
+}
+
+interface PreviewTargetMeta {
+  target: string;
+  hasPatch: boolean;
+}
+
+function extractPreviewMetadataQuick(preview: unknown): PreviewTargetMeta[] | null {
+  if (!preview || typeof preview !== "object" || Array.isArray(preview)) return null;
+  const rawFiles = (preview as Record<string, unknown>).files;
+  if (!Array.isArray(rawFiles)) return null;
+  const out: PreviewTargetMeta[] = [];
+  for (const rawFile of rawFiles) {
+    if (!rawFile || typeof rawFile !== "object" || Array.isArray(rawFile)) continue;
+    const entry = rawFile as { filePath?: unknown; movePath?: unknown; operation?: unknown; diff?: unknown };
+    if (typeof entry.filePath !== "string" || typeof entry.diff !== "string") continue;
+    if (!NUMBERED_DIFF_LINE_RE.test(entry.diff)) continue;
+    const isDelete = entry.operation === "delete";
+    const target = isDelete ? entry.filePath : (typeof entry.movePath === "string" && entry.movePath ? entry.movePath : entry.filePath);
+    out.push({ target, hasPatch: true });
+  }
+  return out.length > 0 ? out : null;
+}
+
+function extractV4ATargetsQuick(document: string): string[] | null {
+  if (!document.includes("*** Begin Patch") && !/\*\*\* (?:Add|Delete|Update) File: /.test(document)) {
+    return null;
+  }
+  const targets: Array<{ target: string; hasBody: boolean; op: "add" | "delete" | "update" }> = [];
+  let current: { target: string; hasBody: boolean; op: "add" | "delete" | "update" } | null = null;
+  let index = 0;
+  const len = document.length;
+  while (index < len) {
+    let end = document.indexOf("\n", index);
+    if (end === -1) end = len;
+    let lineEnd = end;
+    if (lineEnd > index && document.charCodeAt(lineEnd - 1) === 13) lineEnd -= 1;
+    const rawLine = document.slice(index, lineEnd);
+    index = end + 1;
+
+    if (rawLine.startsWith("*** ")) {
+      const header = /^\*\*\* (Add|Delete|Update) File: (.+)$/.exec(rawLine);
+      if (header) {
+        const op = header[1].toLowerCase() as "add" | "delete" | "update";
+        current = { target: header[2].trim(), hasBody: false, op };
+        targets.push(current);
+        continue;
+      }
+      if (rawLine.startsWith("*** Move to: ")) {
+        const movePath = rawLine.slice("*** Move to: ".length).trim();
+        if (current && current.op === "update" && movePath) current.target = movePath;
+      }
+      continue;
+    }
+    if (!current || current.hasBody) continue;
+    if (current.op === "update" && rawLine.startsWith("@@")) continue;
+    if (rawLine.length > 0) current.hasBody = true;
+  }
+  const nonEmpty = targets.filter((item) => item.hasBody && item.target).map((item) => item.target);
+  return nonEmpty.length > 0 ? nonEmpty : null;
+}
+
+export interface LegacyChangeMetadata {
+  path: string;
+  kind: "partial" | "post-only" | "unavailable";
+  statsStatus: ChangeStatsStatus;
+  added: number | null;
+  removed: number | null;
+  revision: string;
+}
+
 /**
- * The changes a turn's tool calls describe, one entry per path. Failed calls
- * count only when their result says nothing was applied (an apply_patch with
- * per-file failures); an errored edit may still have changed the file, and
- * the transcript cannot tell, so it is kept like any other step.
+ * Lightweight legacy metadata for a turn: identifies affected paths and kinds
+ * (`partial` / `post-only` / `unavailable`) without running `parsePatchFiles`,
+ * `rowsToUnifiedPatch`, or full V4A diff parsing.
  */
-export function legacyChangesForTurn(entries: SessionEntry[], cwd: string | undefined): LegacyChange[] {
-  const byPath = new Map<string, LegacyChange & { patches: string[]; texts: string[]; tools: Set<string> }>();
+export function legacyChangeMetadataForTurn(entries: SessionEntry[], cwd: string | undefined): LegacyChangeMetadata[] {
+  const byPath = new Map<string, { path: string; kind: "partial" | "post-only" | "unavailable"; callIds: string[] }>();
   const results = new Map<string, ToolResultMessage>();
   for (const entry of entries) {
     if (entry.type !== "message" || !entry.message) continue;
@@ -80,15 +142,134 @@ export function legacyChangesForTurn(entries: SessionEntry[], cwd: string | unde
       const result = results.get(block.toolCallId);
       if (isPatch && result && applyPatchResultHasFailures(result.details) && !getApplyPatchAppliedFiles(result.details)?.length) continue;
       const input = block.input ?? {};
-      const record = (rawPath: string, update: (change: LegacyChange & { patches: string[]; texts: string[]; tools: Set<string> }) => void) => {
+      const record = (rawPath: string, update: (change: { path: string; kind: "partial" | "post-only" | "unavailable"; callIds: string[] }) => void) => {
         const filePath = resolveLocalFilePath(rawPath, cwd);
         if (!filePath) return;
         let change = byPath.get(filePath);
         if (!change) {
-          change = { path: filePath, kind: "unavailable", toolName, toolCallId: block.toolCallId, added: 0, removed: 0, patches: [], texts: [], tools: new Set() };
+          change = { path: filePath, kind: "unavailable", callIds: [] };
+          byPath.set(filePath, change);
+        }
+        change.callIds.push(block.toolCallId);
+        update(change);
+      };
+      if (isWrite) {
+        const content = input.content;
+        record(String(input.path ?? input.file_path ?? ""), (change) => {
+          if (typeof content === "string") change.kind = "post-only";
+        });
+        continue;
+      }
+      if (isEdit) {
+        record(String(input.path ?? input.file_path ?? ""), (change) => {
+          if (hasEditPatchQuick(result)) change.kind = "partial";
+        });
+        continue;
+      }
+      const details = result && !result.isError ? result.details : undefined;
+      const fromPreview = details ? extractPreviewMetadataQuick((details as { preview?: unknown }).preview) : null;
+      if (fromPreview) {
+        for (const file of fromPreview) {
+          record(file.target, (change) => {
+            if (file.hasPatch) change.kind = "partial";
+          });
+        }
+        continue;
+      }
+      const document = getApplyPatchInputText(input, block.rawInput);
+      const fromInput = extractV4ATargetsQuick(document);
+      if (fromInput) {
+        for (const target of fromInput) {
+          record(target, (change) => {
+            change.kind = "unavailable";
+          });
+        }
+      }
+    }
+  }
+  const out: LegacyChangeMetadata[] = [];
+  for (const change of byPath.values()) {
+    const statsStatus: ChangeStatsStatus = change.kind === "partial" ? "pending" : "unavailable";
+    out.push({
+      path: change.path,
+      kind: change.kind,
+      statsStatus,
+      added: null,
+      removed: null,
+      revision: `l|${change.kind}|${change.callIds.join(",")}`,
+    });
+  }
+  return out;
+}
+
+export interface LegacyRawChange {
+  path: string;
+  kind: "partial" | "post-only" | "unavailable";
+  toolName: string;
+  toolCallId: string;
+  patch?: string;
+  singlePatch: boolean;
+  afterText?: string;
+  patchText?: string;
+  revision: string;
+}
+
+/**
+ * Extracts raw patches and written contents for one legacy turn without
+ * invoking `@pierre/diffs`'s `parsePatchFiles`. Used by on-demand worker stats
+ * and detail handlers so legacy parsing stays off the server main thread.
+ */
+export function legacyRawChangesForTurn(entries: SessionEntry[], cwd: string | undefined): LegacyRawChange[] {
+  const byPath = new Map<string, {
+    path: string;
+    kind: "partial" | "post-only" | "unavailable";
+    toolName: string;
+    toolCallId: string;
+    patches: string[];
+    texts: string[];
+    tools: Set<string>;
+    callIds: string[];
+  }>();
+  const results = new Map<string, ToolResultMessage>();
+  for (const entry of entries) {
+    if (entry.type !== "message" || !entry.message) continue;
+    const message = entry.message as ToolResultMessage;
+    if (message.role === "toolResult") results.set(message.toolCallId, message);
+  }
+  for (const entry of entries) {
+    if (entry.type !== "message" || !entry.message) continue;
+    const message = entry.message;
+    if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+    for (const rawBlock of message.content as AssistantContentBlock[]) {
+      const block = callBlock(rawBlock);
+      if (!block) continue;
+      const toolName = block.toolName;
+      const isWrite = isWriteToolName(toolName);
+      const isEdit = isEditToolName(toolName);
+      const isPatch = isApplyPatchToolName(toolName);
+      if (!isWrite && !isEdit && !isPatch) continue;
+      const result = results.get(block.toolCallId);
+      if (isPatch && result && applyPatchResultHasFailures(result.details) && !getApplyPatchAppliedFiles(result.details)?.length) continue;
+      const input = block.input ?? {};
+      const record = (rawPath: string, update: (change: {
+        path: string;
+        kind: "partial" | "post-only" | "unavailable";
+        toolName: string;
+        toolCallId: string;
+        patches: string[];
+        texts: string[];
+        tools: Set<string>;
+        callIds: string[];
+      }) => void) => {
+        const filePath = resolveLocalFilePath(rawPath, cwd);
+        if (!filePath) return;
+        let change = byPath.get(filePath);
+        if (!change) {
+          change = { path: filePath, kind: "unavailable", toolName, toolCallId: block.toolCallId, patches: [], texts: [], tools: new Set(), callIds: [] };
           byPath.set(filePath, change);
         }
         change.tools.add(toolName);
+        change.callIds.push(block.toolCallId);
         update(change);
       };
       if (isWrite) {
@@ -139,31 +320,53 @@ export function legacyChangesForTurn(entries: SessionEntry[], cwd: string | unde
       }
     }
   }
-  const changes: LegacyChange[] = [];
+  const out: LegacyRawChange[] = [];
   for (const change of byPath.values()) {
-    const { patches, texts, tools, ...rest } = change;
-    let patch: string | undefined;
-    let fileDiff: FileDiffMetadata | undefined;
-    let added = 0;
-    let removed = 0;
-    if (change.kind === "partial" && patches.length > 0) {
-      patch = patches.join("\n");
-      const counts = countPatch(patch);
-      ({ added, removed } = counts);
-      if (patches.length === 1) fileDiff = counts.fileDiff;
-    }
-    changes.push({
-      ...rest,
-      toolName: [...tools].join(", "),
-      added,
-      removed,
+    const patch = change.kind === "partial" && change.patches.length > 0 ? change.patches.join("\n") : undefined;
+    out.push({
+      path: change.path,
+      kind: change.kind,
+      toolName: [...change.tools].join(", "),
+      toolCallId: change.toolCallId,
       patch,
-      fileDiff,
-      afterText: change.kind === "post-only" ? texts.at(-1) : undefined,
-      patchText: change.kind === "unavailable" ? texts.at(-1) : undefined,
+      singlePatch: change.patches.length === 1,
+      afterText: change.kind === "post-only" ? change.texts.at(-1) : undefined,
+      patchText: change.kind === "unavailable" ? change.texts.at(-1) : undefined,
+      revision: `l|${change.kind}|${change.callIds.join(",")}`,
     });
   }
-  return changes;
+  return out;
+}
+
+/**
+ * Synchronous legacy changes with parsed patches (retained for unit tests).
+ * Production HTTP routes use `legacyChangeMetadataForTurn` for lists and
+ * `legacyRawChangesForTurn` + worker pool for stats/details.
+ */
+export function legacyChangesForTurn(entries: SessionEntry[], cwd: string | undefined): LegacyChange[] {
+  return legacyRawChangesForTurn(entries, cwd).map((raw) => {
+    let added = 0;
+    let removed = 0;
+    let fileDiff: FileDiffMetadata | undefined;
+    if (raw.kind === "partial" && raw.patch) {
+      const parsed = parseLegacyPatchDetail(raw.patch, raw.singlePatch);
+      added = parsed.added;
+      removed = parsed.removed;
+      fileDiff = parsed.fileDiff;
+    }
+    return {
+      path: raw.path,
+      kind: raw.kind,
+      toolName: raw.toolName,
+      toolCallId: raw.toolCallId,
+      added,
+      removed,
+      patch: raw.patch,
+      fileDiff,
+      afterText: raw.afterText,
+      patchText: raw.patchText,
+    };
+  });
 }
 
 export function relativeDisplayPath(filePath: string, cwd: string | undefined): string {

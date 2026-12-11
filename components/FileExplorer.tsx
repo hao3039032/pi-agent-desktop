@@ -17,13 +17,15 @@ import { uploadFiles, type DroppedItem, type UploadConflictStrategy, type Upload
 import { droppedItems } from "@/hooks/useDragDrop";
 import { buildSearchTree, type SearchTreeNode } from "@/lib/search-tree";
 import type { FileChangeIntent } from "@/lib/file-viewer-state";
-import type { TurnChangeSummary } from "@/lib/file-changes/types";
+import { requestTurnFileChangeStats } from "@/lib/file-changes/client";
+import { hasPendingTurnStats, resolveChangeStatsStatus } from "@/lib/file-changes/stats-status";
+import type { TurnChangeList, TurnChangeSummary } from "@/lib/file-changes/types";
+import { useTurnFileChangeStatsState } from "@/hooks/useSessionFileChanges";
 import type { ChangedFileItem } from "./ChangedFilesTree";
 import { LazyChangedFilesTree, preloadChangedFilesTree } from "./LazyChangedFilesTree";
 import { preloadFileChangeDiffHighlighter } from "./FileChangeDiff";
 import { preloadFileViewer } from "./LazyFileViewer";
 import { AppSelect } from "./AppSelect";
-import type { TurnChangeList } from "@/lib/file-changes/types";
 import type { FileTreeHiddenReason } from "@/lib/file-tree-visibility";
 import { useI18n } from "@/hooks/useI18n";
 import { APP_PREF_KEYS, getPref, setPref } from "@/lib/app-prefs";
@@ -799,15 +801,29 @@ const TURN_STATUS_CLASS: Record<TurnChangeSummary["status"], string> = {
   binary: "is-unavailable", oversize: "is-unavailable", unavailable: "is-unavailable", partial: "is-partial", "post-only": "is-partial",
 };
 
+const TURN_STATUS_LABEL_KEYS: Record<TurnChangeSummary["status"], string> = {
+  added: "fileChange.status.added",
+  modified: "fileChange.status.modified",
+  deleted: "fileChange.status.deleted",
+  renamed: "fileChange.status.renamed",
+  unchanged: "fileChange.status.unchanged",
+  binary: "fileChange.status.binary",
+  oversize: "fileChange.status.oversize",
+  unavailable: "fileChange.status.unavailable",
+  partial: "fileChange.status.partial",
+  "post-only": "fileChange.status.postOnly",
+};
+
 /**
  * A flat row of the turn scope: the capture's status and net counts on the
  * row, no Git letter (the file may be clean against HEAD now); a click opens
  * that turn's change.
  */
-function TurnChangeRow({ item, cwd, intent, onOpenFile, onAtMention, t }: {
+function TurnChangeRow({ item, cwd, intent, statsLoading, onOpenFile, onAtMention, t }: {
   item: ChangedFileItem;
   cwd: string;
   intent: FileChangeIntent | null;
+  statsLoading?: boolean;
   onOpenFile: OpenFileHandler;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
   t: Translate;
@@ -816,6 +832,9 @@ function TurnChangeRow({ item, cwd, intent, onOpenFile, onAtMention, t }: {
   const name = getFileName(item.path);
   const rel = getRelativeFilePath(item.path, cwd);
   const status = item.change?.status ?? "unavailable";
+  const statsStatus = item.change ? resolveChangeStatsStatus(item.change) : "unavailable";
+  const added = item.change?.added ?? 0;
+  const removed = item.change?.removed ?? 0;
   // Hovering a row the click will open on this turn's change: the viewer's
   // and the diff renderer's chunks (and the row's language) start loading
   // now instead of after the click.
@@ -834,17 +853,23 @@ function TurnChangeRow({ item, cwd, intent, onOpenFile, onAtMention, t }: {
       className="turn-change-row"
       style={{ position: "relative" }}
     >
-      <span className={`turn-files-status ${TURN_STATUS_CLASS[status]}`}>{t(`fileChange.status.${status}`)}</span>
+      <span className={`turn-files-status ${TURN_STATUS_CLASS[status]}`}>{t(TURN_STATUS_LABEL_KEYS[status])}</span>
       <span style={{ flexShrink: 0, display: "flex", alignItems: "center", opacity: 0.85 }}>{getFileIcon(name, 13)}</span>
       <span style={{ fontSize: "var(--fs-caption)", color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
         {rel}
       </span>
       {item.change?.flags.includes("detected") && <span className="turn-files-flag">{t("fileChange.flag.detected")}</span>}
-      {item.change && (item.change.added > 0 || item.change.removed > 0) && (
-        <span className="turn-files-stats">
-          <span className="turn-files-added">+{item.change.added}</span>
-          <span className="turn-files-removed">−{item.change.removed}</span>
-        </span>
+      {item.change && (
+        statsStatus === "unavailable"
+          ? <span className="turn-files-stats file-change-counts-unknown" title={t("fileChange.countsUnknown")}>—</span>
+          : statsStatus === "pending"
+            ? statsLoading && <span className="turn-files-stats file-change-counts-pending" title={t("fileChange.countsPending")}>…</span>
+            : (added > 0 || removed > 0) && (
+              <span className="turn-files-stats">
+                <span className="turn-files-added">+{added}</span>
+                <span className="turn-files-removed">−{removed}</span>
+              </span>
+            )
       )}
       {onAtMention && hovered && (
         <button
@@ -1236,9 +1261,31 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     : null;
   const gitItems = useMemo<ChangedFileItem[]>(() => gitFiles.map((status) => ({ path: status.filePath, status: status.status })), [gitFiles]);
   const turnItems = useMemo<ChangedFileItem[]>(() => (selectedTurn ? selectedTurn.changes.map((change) => ({ path: change.path, status: null, change })) : []), [selectedTurn]);
+  const selectedTurnStatsState = useTurnFileChangeStatsState(turnChanges?.sessionId, selectedTurn?.anchorEntryId);
+  const selectedTurnHasPending = hasPendingTurnStats(selectedTurn?.changes);
+
+  // When the user opens the turn-changes panel or picks a historical turn,
+  // lazily load line counts for just that selected turn.
+  useEffect(() => {
+    if (changesCollapsed || changesScope !== "turn" || !turnChanges || !selectedTurn || !selectedTurnHasPending) return;
+    if (selectedTurnStatsState === "loading" || selectedTurnStatsState === "error") return;
+    void requestTurnFileChangeStats(turnChanges.sessionId, selectedTurn.anchorEntryId, {
+      leafId: turnChanges.leafId,
+      priority: "latest",
+    });
+  }, [changesCollapsed, changesScope, turnChanges, selectedTurn, selectedTurnHasPending, selectedTurnStatsState]);
+
   const changedItems = changesScope === "git" ? gitItems : turnItems;
-  const scopeAdditions = changesScope === "git" ? gitLineStats.additions : turnItems.reduce((sum, item) => sum + (item.change?.added ?? 0), 0);
-  const scopeDeletions = changesScope === "git" ? gitLineStats.deletions : turnItems.reduce((sum, item) => sum + (item.change?.removed ?? 0), 0);
+  const scopeAdditions = changesScope === "git"
+    ? gitLineStats.additions
+    : selectedTurnHasPending
+      ? 0
+      : turnItems.reduce((sum, item) => sum + (item.change && resolveChangeStatsStatus(item.change) === "ready" ? (item.change.added ?? 0) : 0), 0);
+  const scopeDeletions = changesScope === "git"
+    ? gitLineStats.deletions
+    : selectedTurnHasPending
+      ? 0
+      : turnItems.reduce((sum, item) => sum + (item.change && resolveChangeStatsStatus(item.change) === "ready" ? (item.change.removed ?? 0) : 0), 0);
   const scopeReachable = gitItems.length > 0 || turnsWithChanges.length > 0;
   const handleChangesScope = useCallback((next: ChangesScope) => {
     setChangesScope(next);
@@ -1548,6 +1595,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
                 <span style={{ color: GIT_STATUS_COLORS.deleted, fontFamily: "var(--font-mono)" }}>-{scopeDeletions}</span>
               </>
             )}
+            {changesScope === "turn" && selectedTurnHasPending && selectedTurnStatsState === "loading" && (
+              <span className="file-change-counts-pending" title={t("fileChange.countsPending")}>…</span>
+            )}
             <span style={{ flex: 1 }} />
             <button
               type="button"
@@ -1623,6 +1673,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
                 item={item}
                 cwd={cwd}
                 intent={scopeIntent}
+                statsLoading={selectedTurnStatsState === "loading"}
                 onOpenFile={onOpenFile}
                 onAtMention={onAtMention}
                 t={t}

@@ -5,16 +5,18 @@ import { isCredentialPath } from "@/lib/credential-paths";
 import { isFilePathReferencedByEntries } from "@/lib/session-file-references-core";
 import { hasParentDirectorySegment } from "@/lib/path-security";
 import { buildSessionChangeSource } from "@/lib/file-changes/session-source";
-import { branchStateOf, turnChangeDetail } from "@/lib/file-changes/turn-changes";
+import { FileChangesPoolError } from "@/lib/file-changes/diff-pool";
+import { branchStateOf, computeTurnChangeDetailAsync } from "@/lib/file-changes/turn-changes";
 
 /**
  * GET /api/sessions/[id]/file-changes/detail?anchor=<entryId>&path=<absolute>
  * — one path's change in one displayed turn, with the parsed diff the viewer
- * shows. Authorization mirrors /api/files: the path must be inside the
- * allowed roots or be a file the session itself names, never a `..` path, and
- * never a credential store. The anchor must be a turn of the session's active
- * branch; a record is only served for a path a record of that turn names, so
- * no blob can be reached by id alone.
+ * shows, computed at highest priority in the bounded diff worker pool.
+ * Authorization mirrors /api/files: the path must be inside the allowed roots
+ * or be a file the session itself names, never a `..` path, and never a
+ * credential store. The anchor must be a turn of the session's active branch;
+ * a record is only served for a path a record of that turn names, so no blob
+ * can be reached by id alone.
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -46,7 +48,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     if (!referenced && !isFilePathAllowed(targetPath, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
-    const detail = turnChangeDetail(resolved.source, anchor, targetPath);
+    const detail = await computeTurnChangeDetailAsync(resolved.source, anchor, targetPath, {
+      signal: req.signal,
+    });
     if (!detail) {
       // Not a turn of this branch, or no record of this path in it: both are
       // "nothing recorded here", never another branch's change.
@@ -54,6 +58,15 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     }
     return NextResponse.json(detail, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    if ((error as { name?: unknown })?.name === "AbortError") {
+      return new NextResponse(null, { status: 499 });
+    }
+    if (error instanceof FileChangesPoolError && error.retryable) {
+      return NextResponse.json(
+        { error: error.message, code: error.code, retryable: true },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      );
+    }
     return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
   }
 }

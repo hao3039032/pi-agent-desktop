@@ -1,38 +1,24 @@
-"use client";
-
 /**
- * The browser's copy of one turn's change of one file (the diff detail the
- * viewer shows), with singleflight and a bounded in-memory cache. The same
- * history detail is asked for again whenever a reader returns to a change —
- * another turn of the same conversation, a tab switch, a mode switch back —
- * and the server answers it in tens of milliseconds warm but seconds cold:
- * a cached answer makes the repeat open instant and the singleflight keeps
- * two surfaces from racing for it. Summaries (the change list) are the
- * client store's business (`client.ts`); the list's refresh invalidates the
- * details of its session, because a run that changed files changed what the
- * turn's records say. Nothing here is written to localStorage: a detail
- * holds file contents.
- *
- * A 404 that names what is missing is an answer ("nothing recorded for this
- * turn and path", or the turn is not on the branch the tab names) and is
- * cached like any other; any other failure — a timeout, a refused path, a
- * session that is gone — is not cached, and the next call asks again.
- *
- * Invalidation owns the requests too: every answer and every request in
- * flight belongs to a generation of its session. A refresh moves the
- * generation, drops the session's answers and supersedes its requests in
- * flight; a superseded request never writes into the cache, a caller that
- * asks after the refresh never joins it, and a caller still waiting on it is
- * answered by a fresh request instead (never by the superseded answer).
+ * Browser-side cache and singleflight for a turn's single-file change detail
+ * (`GET /api/sessions/[id]/file-changes/detail`). One request per question
+ * even when several surfaces ask at once, bounded by both entry count and
+ * total JSON characters, and invalidated surgically when specific turn files
+ * change or across the whole session on pruning / authorization refusal.
  */
-
+import type { FileChangeIntent } from "../file-viewer-state";
 import type { TurnChangeDetail } from "./types";
-import type { FileChangeIntent } from "@/lib/file-viewer-state";
 
 export interface ChangeDetailAnswer {
   detail: TurnChangeDetail | null;
   /** Why there is no detail: `not-recorded` (nothing captured for this turn and path), or the turn is not on the branch the tab names. */
   missing?: "not-recorded" | "off-branch";
+}
+
+export interface ChangeDetailTarget {
+  anchorEntryId: string;
+  path: string;
+  /** When omitted, matches any branch leaf for `(sessionId, anchorEntryId, path)`. */
+  leafId?: string | null;
 }
 
 /** A timeout answer carries this code; the viewer translates it. */
@@ -41,7 +27,11 @@ export const CHANGE_DETAIL_INVALID_RESPONSE = "pi-web:change-detail-invalid-resp
 
 interface CacheEntry {
   sessionId: string;
-  generation: number;
+  leafId: string | null;
+  anchorEntryId: string;
+  path: string;
+  sessionGeneration: number;
+  keyGeneration: number;
   answer: ChangeDetailAnswer;
   chars: number;
 }
@@ -49,15 +39,26 @@ interface CacheEntry {
 interface Flight {
   key: string;
   sessionId: string;
-  generation: number;
+  leafId: string | null;
+  anchorEntryId: string;
+  path: string;
+  sessionGeneration: number;
+  keyGeneration: number;
   controller: AbortController;
-  /** The session's list refreshed while this request was out: it owns nothing any more. */
+  /** The session or target refreshed while this request was out: it owns nothing any more. */
   superseded: boolean;
   /** Everything was reset (tests): the request is dropped, never restarted. */
   reset: boolean;
   /** An authorization failure is final for this flight; it must not restart. */
   failure?: Error;
   promise: Promise<ChangeDetailAnswer>;
+}
+
+export type ChangeDetailInvalidationReason = "refresh" | "authorization";
+
+interface InvalidationSubscription {
+  listener: (reason: ChangeDetailInvalidationReason) => void;
+  filter?: ChangeDetailTarget;
 }
 
 /** At most this many answers, and at most this much of them: a detail holds whole file contents, so counting entries alone bounds nothing. */
@@ -68,27 +69,69 @@ const CACHE_ENTRY_MAX_CHARS = 2 * 1024 * 1024;
 
 const cache = new Map<string, CacheEntry>();
 const inflight = new Map<string, Flight>();
-const generations = new Map<string, number>();
-export type ChangeDetailInvalidationReason = "refresh" | "authorization";
-const invalidationListeners = new Map<string, Set<(reason: ChangeDetailInvalidationReason) => void>>();
+const sessionGenerations = new Map<string, number>();
+const keyGenerations = new Map<string, number>();
+const invalidationListeners = new Map<string, Set<InvalidationSubscription>>();
+const detailObservers = new Set<(intent: FileChangeIntent, detail: TurnChangeDetail) => void>();
 let cacheChars = 0;
 
-/** Mounted viewers subscribe to their session so an invalidation refreshes the open question, not only the next open. */
-export function subscribeChangeDetailInvalidation(sessionId: string, listener: (reason: ChangeDetailInvalidationReason) => void): () => void {
+/** Registers a passive observer invoked when a detail response validates (used by `client.ts` to backfill pending card counts). */
+export function subscribeChangeDetailLoaded(observer: (intent: FileChangeIntent, detail: TurnChangeDetail) => void): () => void {
+  detailObservers.add(observer);
+  return () => {
+    detailObservers.delete(observer);
+  };
+}
+
+/**
+ * Mounted viewers subscribe to their session so an invalidation refreshes the
+ * open question, not only the next open. Providing `filter` limits surgical
+ * target invalidations to the open `(anchorEntryId, path, leafId)` while
+ * whole-session / authorization invalidations still notify every subscriber.
+ */
+export function subscribeChangeDetailInvalidation(
+  sessionId: string,
+  listener: (reason: ChangeDetailInvalidationReason) => void,
+  filter?: ChangeDetailTarget,
+): () => void {
   let listeners = invalidationListeners.get(sessionId);
   if (!listeners) {
     listeners = new Set();
     invalidationListeners.set(sessionId, listeners);
   }
-  listeners.add(listener);
+  const sub: InvalidationSubscription = { listener, filter };
+  listeners.add(sub);
   return () => {
-    listeners.delete(listener);
+    listeners.delete(sub);
     if (listeners.size === 0) invalidationListeners.delete(sessionId);
   };
 }
 
-function notifyInvalidation(sessionId: string, reason: ChangeDetailInvalidationReason): void {
-  for (const listener of [...(invalidationListeners.get(sessionId) ?? [])]) listener(reason);
+function matchesTarget(
+  candidate: { anchorEntryId: string; path: string; leafId: string | null },
+  target: ChangeDetailTarget,
+): boolean {
+  if (candidate.anchorEntryId !== target.anchorEntryId || candidate.path !== target.path) return false;
+  if (target.leafId !== undefined && candidate.leafId !== (target.leafId ?? null)) return false;
+  return true;
+}
+
+function notifyInvalidation(sessionId: string, reason: ChangeDetailInvalidationReason, targets?: readonly ChangeDetailTarget[]): void {
+  const subs = [...(invalidationListeners.get(sessionId) ?? [])];
+  for (const sub of subs) {
+    if (!targets || !sub.filter) {
+      sub.listener(reason);
+      continue;
+    }
+    const subCandidate = {
+      anchorEntryId: sub.filter.anchorEntryId,
+      path: sub.filter.path,
+      leafId: sub.filter.leafId ?? null,
+    };
+    if (targets.some((target) => matchesTarget(subCandidate, target))) {
+      sub.listener(reason);
+    }
+  }
 }
 
 /** How long a detail request may take before the reader is told it timed out. Read per request; a test may shorten it through the global. */
@@ -107,8 +150,12 @@ export function changeDetailKey(intent: FileChangeIntent, filePath: string): str
   return JSON.stringify([intent.sessionId, intent.leafId ?? null, intent.anchorEntryId, filePath]);
 }
 
-function generationOf(sessionId: string): number {
-  return generations.get(sessionId) ?? 0;
+function sessionGenerationOf(sessionId: string): number {
+  return sessionGenerations.get(sessionId) ?? 0;
+}
+
+function keyGenerationOf(key: string): number {
+  return keyGenerations.get(key) ?? 0;
 }
 
 /** The answer's size in the cache's accounting: its JSON, in characters. */
@@ -129,9 +176,7 @@ export function getCachedChangeDetail(intent: FileChangeIntent, filePath: string
   const key = changeDetailKey(intent, filePath);
   const entry = cache.get(key);
   if (!entry) return undefined;
-  if (entry.generation !== generationOf(intent.sessionId)) {
-    // Belongs to a superseded generation (cannot happen through the
-    // invalidation path, which drops it; kept as the invariant).
+  if (entry.sessionGeneration !== sessionGenerationOf(intent.sessionId) || entry.keyGeneration !== keyGenerationOf(key)) {
     evict(key);
     return undefined;
   }
@@ -141,11 +186,27 @@ export function getCachedChangeDetail(intent: FileChangeIntent, filePath: string
   return entry.answer;
 }
 
-function cacheAnswer(sessionId: string, key: string, generation: number, answer: ChangeDetailAnswer): void {
+function cacheAnswer(
+  intent: FileChangeIntent,
+  filePath: string,
+  key: string,
+  sessionGeneration: number,
+  keyGeneration: number,
+  answer: ChangeDetailAnswer,
+): void {
   const chars = answerChars(answer);
   if (chars > CACHE_ENTRY_MAX_CHARS) return; // too large to keep: served, not cached
   evict(key);
-  cache.set(key, { sessionId, generation, answer, chars });
+  cache.set(key, {
+    sessionId: intent.sessionId,
+    leafId: intent.leafId ?? null,
+    anchorEntryId: intent.anchorEntryId,
+    path: filePath,
+    sessionGeneration,
+    keyGeneration,
+    answer,
+    chars,
+  });
   cacheChars += chars;
   while (cache.size > CACHE_LIMIT || cacheChars > CACHE_BUDGET_CHARS) {
     const oldest = cache.keys().next().value as string | undefined;
@@ -184,6 +245,12 @@ function validateChangeDetail(body: unknown, intent: FileChangeIntent, filePath:
   return detail;
 }
 
+function isFlightSuperseded(flight: Flight): boolean {
+  return flight.superseded
+    || flight.sessionGeneration !== sessionGenerationOf(flight.sessionId)
+    || flight.keyGeneration !== keyGenerationOf(flight.key);
+}
+
 /**
  * The turn's change of one file: served from cache unless `force` is set
  * (the viewer's explicit retry), singleflighted otherwise, and cached only
@@ -196,13 +263,28 @@ export function fetchChangeDetail(intent: FileChangeIntent, filePath: string, op
   const key = changeDetailKey(intent, filePath);
   const cached = getCachedChangeDetail(intent, filePath);
   if (cached && !options.force) return Promise.resolve(cached);
-  const generation = generationOf(intent.sessionId);
+  const sessionGeneration = sessionGenerationOf(intent.sessionId);
+  const keyGeneration = keyGenerationOf(key);
   const pending = inflight.get(key);
-  if (pending && !pending.superseded && pending.generation === generation) return pending.promise;
+  if (pending && !isFlightSuperseded(pending) && pending.sessionGeneration === sessionGeneration && pending.keyGeneration === keyGeneration) {
+    return pending.promise;
+  }
 
   const params = new URLSearchParams({ anchor: intent.anchorEntryId, path: filePath });
   if (intent.leafId) params.set("leaf", intent.leafId);
-  const flight: Flight = { key, sessionId: intent.sessionId, generation, controller: new AbortController(), superseded: false, reset: false, promise: Promise.resolve({ detail: null }) };
+  const flight: Flight = {
+    key,
+    sessionId: intent.sessionId,
+    leafId: intent.leafId ?? null,
+    anchorEntryId: intent.anchorEntryId,
+    path: filePath,
+    sessionGeneration,
+    keyGeneration,
+    controller: new AbortController(),
+    superseded: false,
+    reset: false,
+    promise: Promise.resolve({ detail: null }),
+  };
   let timedOut = false;
   const deadline = setTimeout(() => { timedOut = true; flight.controller.abort(); }, changeDetailDeadlineMs());
   flight.promise = (async () => {
@@ -214,7 +296,7 @@ export function fetchChangeDetail(intent: FileChangeIntent, filePath: string, op
       });
       if (flight.reset) throw Object.assign(new Error("aborted"), { name: "AbortError" });
       if (flight.failure) throw flight.failure;
-      if (flight.superseded || flight.generation !== generationOf(flight.sessionId)) return fetchChangeDetail(intent, filePath);
+      if (isFlightSuperseded(flight)) return fetchChangeDetail(intent, filePath);
       if (timedOut) throw timeoutError();
 
       let body: unknown;
@@ -224,7 +306,7 @@ export function fetchChangeDetail(intent: FileChangeIntent, filePath: string, op
         } catch (cause) {
           if (flight.reset) throw cause;
           if (flight.failure) throw flight.failure;
-          if (flight.superseded || flight.generation !== generationOf(flight.sessionId)) return fetchChangeDetail(intent, filePath);
+          if (isFlightSuperseded(flight)) return fetchChangeDetail(intent, filePath);
           if (timedOut) throw timeoutError();
           throw invalidResponseError(cause);
         }
@@ -236,18 +318,14 @@ export function fetchChangeDetail(intent: FileChangeIntent, filePath: string, op
 
       if (flight.reset) throw Object.assign(new Error("aborted"), { name: "AbortError" });
       if (flight.failure) throw flight.failure;
-      if (flight.superseded || flight.generation !== generationOf(flight.sessionId)) return fetchChangeDetail(intent, filePath);
+      if (isFlightSuperseded(flight)) return fetchChangeDetail(intent, filePath);
       if (timedOut) throw timeoutError();
 
       const errorBody = (body ?? {}) as { error?: unknown; code?: unknown };
       if (!response.ok) {
         if (response.status === 404 && (errorBody.code === "not-recorded" || errorBody.code === "unknown-leaf" || errorBody.code === "branch-empty")) {
-          // A 404 that names what is missing is an answer, not an outage: the
-          // turn has no record of this path, or is not on the branch the tab
-          // names. (A 404 without a code is the session itself being gone:
-          // a failure, retried, never cached as "nothing recorded".)
           const answer: ChangeDetailAnswer = { detail: null, missing: errorBody.code === "unknown-leaf" || errorBody.code === "branch-empty" ? "off-branch" : "not-recorded" };
-          cacheAnswer(flight.sessionId, key, flight.generation, answer);
+          cacheAnswer(intent, filePath, key, flight.sessionGeneration, flight.keyGeneration, answer);
           return answer;
         }
         const failure = new Error(typeof errorBody.error === "string" ? errorBody.error : `HTTP ${response.status}`);
@@ -256,14 +334,18 @@ export function fetchChangeDetail(intent: FileChangeIntent, filePath: string, op
         if (response.status === 401 || response.status === 403) invalidateSessionAfterRefusal(flight.sessionId, key, failure);
         throw failure;
       }
-      const answer: ChangeDetailAnswer = { detail: validateChangeDetail(body, intent, filePath) };
-      cacheAnswer(flight.sessionId, key, flight.generation, answer);
+      const validated = validateChangeDetail(body, intent, filePath);
+      const answer: ChangeDetailAnswer = { detail: validated };
+      cacheAnswer(intent, filePath, key, flight.sessionGeneration, flight.keyGeneration, answer);
+      for (const observer of [...detailObservers]) {
+        try { observer(intent, validated); } catch { /* ignore observer errors */ }
+      }
       markPhase("pi-web:change-detail:response-end");
       return answer;
     } catch (cause) {
       if (flight.reset) throw cause;
       if (flight.failure) throw flight.failure;
-      if (flight.superseded || flight.generation !== generationOf(flight.sessionId)) return fetchChangeDetail(intent, filePath);
+      if (isFlightSuperseded(flight)) return fetchChangeDetail(intent, filePath);
       throw timedOut ? timeoutError() : cause instanceof Error ? cause : new Error(String(cause));
     } finally {
       clearTimeout(deadline);
@@ -275,14 +357,51 @@ export function fetchChangeDetail(intent: FileChangeIntent, filePath: string, op
 }
 
 /**
- * The session's change list was refreshed (a run ended, the branch moved) or
- * its authorization moved: what its turns' records say may have changed with
- * it, so every cached detail of the session is dropped, and every request of
- * the session still out is superseded — it owns nothing, and a new ask never
- * joins it. The next open asks again.
+ * Surgically invalidates only the affected `(anchorEntryId, path)` details of a
+ * session. Untouched historical turns remain cached and mounted viewers showing
+ * them are never needlessly reloaded.
+ */
+export function invalidateChangeDetailsForTargets(sessionId: string, targets: readonly ChangeDetailTarget[]): void {
+  if (targets.length === 0) return;
+  for (const target of targets) {
+    if (target.leafId !== undefined) {
+      const exactKey = changeDetailKey({ sessionId, anchorEntryId: target.anchorEntryId, leafId: target.leafId }, target.path);
+      keyGenerations.set(exactKey, keyGenerationOf(exactKey) + 1);
+    }
+  }
+  for (const [key, entry] of [...cache.entries()]) {
+    if (entry.sessionId !== sessionId) continue;
+    if (targets.some((target) => matchesTarget(entry, target))) {
+      keyGenerations.set(key, keyGenerationOf(key) + 1);
+      evict(key);
+    }
+  }
+  for (const flight of [...inflight.values()]) {
+    if (flight.sessionId !== sessionId || flight.superseded) continue;
+    if (targets.some((target) => matchesTarget(flight, target))) {
+      keyGenerations.set(flight.key, keyGenerationOf(flight.key) + 1);
+      flight.superseded = true;
+      if (inflight.get(flight.key) === flight) inflight.delete(flight.key);
+      flight.controller.abort();
+    }
+  }
+  notifyInvalidation(sessionId, "refresh", targets);
+}
+
+/** True when any cached answer, in-flight request, or mounted viewer exists for `sessionId`. */
+export function hasChangeDetailActivity(sessionId: string): boolean {
+  if ((invalidationListeners.get(sessionId)?.size ?? 0) > 0) return true;
+  for (const entry of cache.values()) if (entry.sessionId === sessionId) return true;
+  for (const flight of inflight.values()) if (flight.sessionId === sessionId) return true;
+  return false;
+}
+
+/**
+ * Whole-session invalidation: drops every cached detail of the session and
+ * supersedes every in-flight detail request for it.
  */
 export function invalidateChangeDetailsForSession(sessionId: string): void {
-  generations.set(sessionId, generationOf(sessionId) + 1);
+  sessionGenerations.set(sessionId, sessionGenerationOf(sessionId) + 1);
   dropSessionAnswers(sessionId);
   for (const flight of [...inflight.values()]) {
     if (flight.sessionId !== sessionId || flight.superseded) continue;
@@ -301,7 +420,7 @@ function dropSessionAnswers(sessionId: string): void {
 
 /** A refusal invalidates the session's other questions without retrying any refused flight. */
 function invalidateSessionAfterRefusal(sessionId: string, refusedKey: string, failure: Error): void {
-  generations.set(sessionId, generationOf(sessionId) + 1);
+  sessionGenerations.set(sessionId, sessionGenerationOf(sessionId) + 1);
   dropSessionAnswers(sessionId);
   for (const flight of [...inflight.values()]) {
     if (flight.sessionId !== sessionId || flight.superseded) continue;
@@ -323,7 +442,8 @@ export function resetChangeDetailCacheForTests(): void {
   }
   cache.clear();
   inflight.clear();
-  generations.clear();
+  sessionGenerations.clear();
+  keyGenerations.clear();
   invalidationListeners.clear();
   cacheChars = 0;
 }

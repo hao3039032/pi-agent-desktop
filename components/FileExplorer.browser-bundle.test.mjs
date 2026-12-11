@@ -8,7 +8,7 @@ import { build } from "esbuild";
 // highlighter (Shiki) are lazily loaded chunks the explorer opens only on
 // demand, so listing a project's files never bundles or downloads them.
 
-const SERVER_MODULES = /lib\/file-changes\/(net-change|legacy|store|session-source|turn-changes|capture|writer|contract|manifest|delete-hook)\.|lib\/rpc-manager|lib\/session-reader|lib\/session-source|lib\/agent-dir/;
+const SERVER_MODULES = /lib\/file-changes\/(net-change|legacy|store|session-source|turn-changes|capture|writer|contract|manifest|delete-hook|diff-pool|diff-core|diff-worker)\.|lib\/rpc-manager|lib\/session-reader|lib\/session-source|lib\/agent-dir/;
 
 async function compile(entry) {
   const result = await build({

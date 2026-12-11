@@ -521,7 +521,7 @@ function useTurnChangeDetail(intent: FileChangeIntent | undefined, filePath: str
         return;
       }
       load(false, true);
-    });
+    }, { anchorEntryId: intent.anchorEntryId, path: filePath, leafId: intent.leafId ?? null });
     load(retryToken > 0);
     return () => { cancelled = true; unsubscribe(); };
   }, [intent, filePath, retryToken]);

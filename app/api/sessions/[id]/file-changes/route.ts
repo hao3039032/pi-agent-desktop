@@ -3,12 +3,11 @@ import { buildSessionChangeSource } from "@/lib/file-changes/session-source";
 import { listSessionChanges } from "@/lib/file-changes/turn-changes";
 
 /**
- * GET /api/sessions/[id]/file-changes — every displayed turn of the session's
- * active branch with the files it changed, as the capture recorded them
- * (before/after snapshots) or, for turns it never saw, as the transcript's
- * own account. Numbers come from the same @pierre/diffs parse the viewer
- * renders. Read-only: blobs are never addressed here, only through a turn
- * and a path the detail route authorizes.
+ * GET /api/sessions/[id]/file-changes — lightweight metadata list of every
+ * displayed turn of the session's active branch with the files it changed and
+ * their status. Reads zero blob contents, runs zero diffs, and performs zero
+ * expensive legacy patch parses; line counts are requested lazily per turn via
+ * `/file-changes/stats` and full diffs on click via `/file-changes/detail`.
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const url = new URL(req.url);

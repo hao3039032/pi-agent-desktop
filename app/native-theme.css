@@ -7540,7 +7540,8 @@ html.dark .chart-block {
   height: 22px;
   padding: 0 6px;
 }
-.file-change-counts-unknown {
+.file-change-counts-unknown,
+.file-change-counts-pending {
   color: var(--text-dim);
 }
 .file-change-notice .file-viewer-mode-button {
@@ -10385,6 +10386,24 @@ html.native-desktop :is(
   padding: 4px 12px 8px;
   color: var(--text-dim);
   font-size: var(--fs-small);
+}
+.turn-files-stats-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.turn-files-stats-retry {
+  padding: 1px 8px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-micro);
+  cursor: pointer;
+}
+.turn-files-stats-retry:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 /* Right panel with nothing open: the message and, while the file list is

@@ -17,6 +17,8 @@ const FORK_MESSAGE_PATCHES: Record<Locale, {
   "en": {
     "set": {
       "chat.sessionOpening": "Opening conversation…",
+      "fileChange.countsPending": "Calculating line counts…",
+      "fileChange.statsFailed": "Line counts unavailable right now",
       "chat.sessionOpeningSlow": "Opening is taking longer than usual. You can open another conversation while you wait.",
       "chat.sessionRetrying": "Retrying automatically. You can open another conversation while you wait.",
       "chat.sessionOpenFailed": "Unable to open this conversation right now",
@@ -1094,6 +1096,8 @@ const FORK_MESSAGE_PATCHES: Record<Locale, {
   "zh-CN": {
     "set": {
       "chat.sessionOpening": "正在打开会话…",
+      "fileChange.countsPending": "正在统计增删行数…",
+      "fileChange.statsFailed": "暂时无法统计增删行数",
       "chat.sessionOpeningSlow": "打开时间比平时稍长，仍在读取。你可以先打开其他会话。",
       "chat.sessionRetrying": "正在自动重试。你可以先打开其他会话。",
       "chat.sessionOpenFailed": "暂时无法打开此会话",
@@ -2174,6 +2178,8 @@ const FORK_MESSAGE_PATCHES: Record<Locale, {
   "zh-TW": {
     "set": {
       "chat.sessionOpening": "正在開啟會話…",
+      "fileChange.countsPending": "正在統計增刪行數…",
+      "fileChange.statsFailed": "暫時無法統計增刪行數",
       "chat.sessionOpeningSlow": "開啟時間比平時稍長，仍在讀取。你可以先開啟其他會話。",
       "chat.sessionRetrying": "正在自動重試。你可以先開啟其他會話。",
       "chat.sessionOpenFailed": "暫時無法開啟此會話",

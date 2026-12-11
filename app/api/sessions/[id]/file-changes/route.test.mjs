@@ -38,10 +38,16 @@ const jiti = createJiti(import.meta.url, {
   alias: { "@": process.cwd() }, interopDefault: true, moduleCache: false,
 });
 const { GET: listChanges } = await jiti.import("./route.ts");
+const { GET: statsRoute } = await jiti.import("./stats/route.ts");
 const { GET: detail } = await jiti.import("./detail/route.ts");
+const { shutdownFileChangesDiffPoolForTests } = await jiti.import("../../../../../lib/file-changes/diff-pool.ts");
 const { allowFileRoot } = await jiti.import("../../../../../lib/file-access.ts");
 const { cacheSessionPath } = await jiti.import("../../../../../lib/session-reader.ts");
 const { createStoreWriter } = await jiti.import("../../../../../lib/file-changes/writer.mjs");
+
+test.after(async () => {
+  await shutdownFileChangesDiffPoolForTests();
+});
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(base, "repo-"));
@@ -63,13 +69,18 @@ function request(sessionId, searchParams = {}) {
   for (const [key, value] of Object.entries(searchParams)) url.searchParams.set(key, value);
   return listChanges(new Request(url), { params: Promise.resolve({ id: sessionId }) });
 }
+function statsRequest(sessionId, searchParams = {}, signal = undefined) {
+  const url = new URL(`http://localhost/api/sessions/${sessionId}/file-changes/stats`);
+  for (const [key, value] of Object.entries(searchParams)) url.searchParams.set(key, value);
+  return statsRoute(new Request(url, signal ? { signal } : undefined), { params: Promise.resolve({ id: sessionId }) });
+}
 function detailRequest(sessionId, searchParams) {
   const url = new URL(`http://localhost/api/sessions/${sessionId}/file-changes/detail`);
   for (const [key, value] of Object.entries(searchParams)) url.searchParams.set(key, value);
   return detail(new Request(url), { params: Promise.resolve({ id: sessionId }) });
 }
 
-test("a session the capture never saw lists its turns from the transcript, labelled legacy, and serves the edit's patch as a partial diff", async () => {
+test("a session the capture never saw lists its turns from the transcript, labelled legacy, computes partial stats lazily, and serves the edit's patch as a partial diff", async () => {
   const { root, sessionId, userId } = fixture();
   allowFileRoot(root);
   const response = await request(sessionId);
@@ -78,7 +89,17 @@ test("a session the capture never saw lists its turns from the transcript, label
   assert.equal(list.source, "legacy");
   assert.equal(list.turns.length, 1);
   assert.equal(list.turns[0].anchorEntryId, userId);
-  assert.deepEqual(list.turns[0].changes.map((change) => [change.path, change.status]), [[path.join(root, "f.txt"), "partial"]]);
+  assert.deepEqual(
+    list.turns[0].changes.map((change) => [change.path, change.status, change.statsStatus, change.added, change.removed]),
+    [[path.join(root, "f.txt"), "partial", "pending", null, null]],
+  );
+  const statsResponse = await statsRequest(sessionId, { anchor: userId });
+  assert.equal(statsResponse.status, 200);
+  const stats = await statsResponse.json();
+  assert.deepEqual(
+    stats.changes.map((change) => [change.path, change.status, change.statsStatus, change.added, change.removed]),
+    [[path.join(root, "f.txt"), "partial", "ready", 1, 1]],
+  );
   const detailResponse = await detailRequest(sessionId, { anchor: userId, path: path.join(root, "f.txt") });
   assert.equal(detailResponse.status, 200);
   const change = await detailResponse.json();
@@ -86,9 +107,10 @@ test("a session the capture never saw lists its turns from the transcript, label
   assert.equal(change.status, "partial");
   assert.equal(change.fileDiff.isPartial, true);
   assert.equal(change.added, 1);
+  assert.equal(change.removed, 1);
 });
 
-test("a captured change serves its parsed diff, and blobs are reachable only through its turn and path", async () => {
+test("a captured change returns pending metadata in list, exact counts in per-turn stats, parsed diff in detail, and keeps blobs scoped to turn and path", async () => {
   const { root, sessionId, userId } = fixture();
   allowFileRoot(root);
   const writer = createStoreWriter(agentDir);
@@ -102,11 +124,23 @@ test("a captured change serves its parsed diff, and blobs are reachable only thr
   });
   const list = await (await request(sessionId)).json();
   assert.equal(list.source, "captured");
-  assert.deepEqual(list.turns[0].changes.map((change) => [change.status, change.added, change.removed]), [["modified", 1, 1]]);
+  assert.deepEqual(
+    list.turns[0].changes.map((change) => [change.status, change.statsStatus, change.added, change.removed]),
+    [["modified", "pending", null, null]],
+  );
   assert.deepEqual(list.turns[0].flags, ["detection-by-stat"]);
+  // Per-turn stats requires an explicit anchor and computes exact +/- off the main thread.
+  assert.equal((await statsRequest(sessionId)).status, 400);
+  const stats = await (await statsRequest(sessionId, { anchor: userId, priority: "latest" })).json();
+  assert.deepEqual(
+    stats.changes.map((change) => [change.status, change.statsStatus, change.added, change.removed]),
+    [["modified", "ready", 1, 1]],
+  );
   const change = await (await detailRequest(sessionId, { anchor: userId, path: file })).json();
   assert.equal(change.source, "captured");
   assert.equal(change.status, "modified");
+  assert.equal(change.added, 1);
+  assert.equal(change.removed, 1);
   assert.equal(change.before.contents, "one\ntwo\n");
   assert.equal(change.afterText, "one\nTWO\n");
   assert.equal(change.fileDiff.hunks.length, 1);
@@ -116,6 +150,7 @@ test("a captured change serves its parsed diff, and blobs are reachable only thr
   assert.equal((await detailRequest(sessionId, { anchor: userId, path: other })).status, 404);
   // An anchor that is not a turn of the session.
   assert.equal((await detailRequest(sessionId, { anchor: "nope", path: file })).status, 404);
+  assert.equal((await statsRequest(sessionId, { anchor: "nope" })).status, 404);
 });
 
 test("refuses paths outside every allowed root the session does not name, `..` paths and credential stores", async () => {
@@ -148,8 +183,14 @@ test("a record that claims content for a sensitive project file serves no conten
   });
   const list = await (await request(sessionId)).json();
   const envChange = list.turns[0].changes.find((change) => change.path === env);
-  assert.deepEqual([envChange.status, envChange.flags], ["unavailable", ["sensitive"]]);
-  assert.deepEqual([envChange.added, envChange.removed], [0, 0]);
+  assert.deepEqual([envChange.status, envChange.statsStatus, envChange.flags], ["unavailable", "unavailable", ["sensitive"]]);
+  assert.deepEqual([envChange.added, envChange.removed], [null, null]);
+  const statsRes = await statsRequest(sessionId, { anchor: userId });
+  assert.equal(statsRes.status, 200);
+  const statsText = await statsRes.text();
+  assert.ok(!statsText.includes("PARENT_REVIEW_FAKE_SECRET"), "no byte of the snapshot reaches stats");
+  const statsEnv = JSON.parse(statsText).changes.find((change) => change.path === env);
+  assert.deepEqual([statsEnv.status, statsEnv.statsStatus, statsEnv.flags], ["unavailable", "unavailable", ["sensitive"]]);
   const response = await detailRequest(sessionId, { anchor: userId, path: env });
   assert.equal(response.status, 200, "the row explains itself; only its content is withheld");
   const text = await response.text();
@@ -181,6 +222,9 @@ test("the branch leaf a tab names is honoured, and an unknown leaf is an explici
   const unknown = await detailRequest(sessionId, { anchor: userId, path: path.join(root, "f.txt"), leaf: "not-an-entry" });
   assert.equal(unknown.status, 404);
   assert.equal((await unknown.json()).code, "unknown-leaf");
+  const unknownStats = await statsRequest(sessionId, { anchor: userId, leaf: "not-an-entry" });
+  assert.equal(unknownStats.status, 404);
+  assert.equal((await unknownStats.json()).code, "unknown-leaf");
   const empty = await (await request(sessionId, { leaf: "" })).json();
   assert.equal(empty.branch, "unknown-leaf", "an empty leaf is not an entry either");
   // The turn is not on the asked-for branch: nothing from another branch is shown in its place.

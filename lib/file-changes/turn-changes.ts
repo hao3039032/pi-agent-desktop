@@ -5,13 +5,37 @@
  * turns no capture covers — the transcript's own account. The active branch
  * is taken from the entries and leaf the caller read (the live CLI's when
  * the session runs), never from the file's tail.
+ *
+ * Three separated read paths:
+ * 1. `listSessionChanges`: pure metadata list — zero blob reads, zero diffs,
+ *    zero expensive legacy patch parses.
+ * 2. `computeTurnChangeStats`: on-demand per-turn line counting executed in the
+ *    bounded worker pool (`diff-pool.ts`), without constructing FileDiffMetadata.
+ * 3. `computeTurnChangeDetailAsync`: on-demand single-file full diff detail
+ *    executed at highest priority in the bounded worker pool.
  */
 import path from "path";
 import type { SessionEntry } from "../types";
 import { getEntryTurnAnchors } from "./turn-anchors.mjs";
-import { computeNetChange, createDiffBudget, type DiffBudget } from "./net-change";
-import { legacyChangesForTurn } from "./legacy";
-import type { FileChangeRecord, FileChangeSessionFile, SessionChangeList, TurnChangeDetail, TurnChangeList, TurnChangeSummary } from "./types";
+import { computeNetChange, summarizeNetChangeMetadata, type DiffBudget } from "./net-change";
+import { legacyChangeMetadataForTurn, legacyChangesForTurn, legacyRawChangesForTurn } from "./legacy";
+import {
+  DIFF_PRIORITY_STATS_LATEST,
+  DIFF_PRIORITY_STATS_VISIBLE,
+  FileChangesPoolError,
+  getFileChangesDiffPool,
+  type FileChangesDiffPool,
+} from "./diff-pool";
+import { resolveChangeStatsStatus } from "./stats-status";
+import type {
+  FileChangeRecord,
+  FileChangeSessionFile,
+  SessionChangeList,
+  TurnChangeDetail,
+  TurnChangeList,
+  TurnChangeStatsResponse,
+  TurnChangeSummary,
+} from "./types";
 
 export interface RecordSource {
   sessionId: string;
@@ -25,15 +49,16 @@ export interface SessionChangeSource {
   entries: SessionEntry[];
   leafId: string | null;
   cwd?: string;
+  /** Store agent directory: passed to the diff worker so blobs are read off the main thread. */
+  agentDir?: string;
   records: RecordSource[];
   readText: (hash: string) => string | null;
   /**
    * The store's revision when the records were read: it moves whenever the
-   * collector removed a blob or a session, so a cached list computed before
-   * is not served after (its counts describe snapshots that are gone).
+   * collector removed a blob or a session.
    */
   storeRevision?: number;
-  /** Whether a snapshot still exists in the store (no bytes read): a cached list is re-checked against it, so a blob lost outside the collector is noticed too. */
+  /** Whether a snapshot still exists in the store (no bytes read). */
   hasText?: (hash: string) => boolean;
 }
 
@@ -45,6 +70,19 @@ interface Turn {
 export type BranchState = SessionChangeList["branch"];
 
 export interface Branch { entries: SessionEntry[]; state: BranchState }
+
+const STATUS_ORDER: Record<string, number> = {
+  added: 0,
+  deleted: 1,
+  renamed: 2,
+  modified: 3,
+  partial: 4,
+  "post-only": 5,
+};
+
+function sortSummaries(changes: TurnChangeSummary[]): void {
+  changes.sort((a, b) => (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9) || a.path.localeCompare(b.path));
+}
 
 /**
  * The branch from its root to `leafId`, by parent links. A null leaf is the
@@ -120,19 +158,35 @@ function recordFlags(record: FileChangeRecord, files: FileChangeSessionFile[]): 
   return run?.flags ?? [];
 }
 
-function summarizeCaptured(records: FileChangeRecord[], source: SessionChangeSource, flags: string[], diffBudget: DiffBudget): TurnChangeSummary {
-  const net = computeNetChange(records, source.readText, { diffBudget });
-  flags.push(...records.flatMap((record) => recordFlags(record, source.records.map((item) => item.file).filter((file): file is FileChangeSessionFile => Boolean(file)))));
-  if (!net) {
-    return { path: records[0].path, status: "unavailable", added: 0, removed: 0, flags: [], source: "captured" };
+function summarizeCapturedMetadata(
+  records: FileChangeRecord[],
+  files: FileChangeSessionFile[],
+  flags: string[],
+  isSensitive?: (target: string) => boolean,
+): TurnChangeSummary {
+  const meta = summarizeNetChangeMetadata(records, { isSensitive });
+  flags.push(...records.flatMap((record) => recordFlags(record, files)));
+  if (!meta) {
+    return {
+      path: records[0].path,
+      status: "unavailable",
+      added: null,
+      removed: null,
+      statsStatus: "unavailable",
+      flags: [],
+      source: "captured",
+      revision: `c:empty:${records[0].path}`,
+    };
   }
   return {
-    path: net.path,
-    renamedFrom: net.renamedFrom,
-    status: net.status,
-    added: net.added,
-    removed: net.removed,
-    flags: net.flags,
+    path: meta.path,
+    renamedFrom: meta.renamedFrom,
+    status: meta.status,
+    added: meta.added,
+    removed: meta.removed,
+    statsStatus: meta.statsStatus,
+    revision: meta.revision,
+    flags: meta.flags,
     source: "captured",
   };
 }
@@ -162,18 +216,14 @@ export function groupRecordsByPath(records: FileChangeRecord[]): Map<string, Fil
 }
 
 /**
- * Computed lists, keyed by what they were computed from: the branch leaf and
- * the record files' state (session id, update time, record count). A list
- * request after every tool end re-reads a session's records and blobs and
- * parses every turn's diff; with the key unchanged the same answer is served
- * without touching the disk, so a long session costs one parse per change.
+ * Cached metadata lists keyed by branch leaf and record files' state.
+ * Because metadata lists read no blobs and perform no diffs, misses are cheap
+ * too, and hits avoid re-grouping large transcripts across repeated polls.
  */
-const listCache = new Map<string, { list: SessionChangeList; hashes: Set<string> }>();
+const listCache = new Map<string, SessionChangeList>();
 const LIST_CACHE_LIMIT = 32;
 
 function listCacheKey(source: SessionChangeSource): string {
-  // The record files' identity: update time, run and record counts, and the
-  // last record's id — the child only appends, so these pin the content.
   const files = source.records.map((item) => {
     const file = item.file;
     if (!file) return `${item.sessionId}:${item.unreadable ? "?" : "-"}`;
@@ -187,45 +237,43 @@ export function resetSessionChangeListCacheForTests() {
   listCache.clear();
 }
 
-export function listSessionChanges(source: SessionChangeSource, options: { diffBudget?: DiffBudget } = {}): SessionChangeList {
-  const key = listCacheKey(source);
-  const cached = listCache.get(key);
-  if (cached && snapshotsPresent(cached.hashes, source)) {
-    // The store notice is not part of the key: it changes with pruning alone.
-    return { ...cached.list, store: { ...cached.list.store } };
+export interface ListSessionChangesOptions {
+  /** Retained for type compatibility; metadata listing performs zero diff work. */
+  diffBudget?: DiffBudget;
+  isSensitive?: (target: string) => boolean;
+}
+
+/**
+ * Pure metadata list of a session's active branch turns and their changed
+ * paths/statuses. Reads zero blobs, runs zero diffs, and performs zero
+ * expensive legacy patch parses.
+ */
+export function listSessionChanges(source: SessionChangeSource, options: ListSessionChangesOptions = {}): SessionChangeList {
+  const canCache = options.isSensitive === undefined;
+  const key = canCache ? listCacheKey(source) : null;
+  if (key) {
+    const cached = listCache.get(key);
+    if (cached) {
+      return { ...cached, store: { ...cached.store } };
+    }
   }
-  listCache.delete(key);
-  const list = computeSessionChanges(source, options.diffBudget ?? createDiffBudget());
-  // A request budget is not a property of the snapshots. A later list/detail may
-  // finish the remaining files; never cache a partial budget-limited list as final.
-  if (!list.turns.some((turn) => turn.changes.some((change) => change.flags.includes("diff-deferred")))) {
+  const list = computeSessionChangeMetadata(source, options.isSensitive);
+  if (key) {
     if (listCache.size >= LIST_CACHE_LIMIT) listCache.delete(listCache.keys().next().value as string);
-    listCache.set(key, { list, hashes: citedHashes(source) });
+    listCache.set(key, list);
   }
   return { ...list, store: { ...list.store } };
 }
 
-/** Every snapshot the list's counts depend on; checked by existence only on a cache hit. */
-function citedHashes(source: SessionChangeSource): Set<string> {
-  const hashes = new Set<string>();
-  for (const item of source.records) {
-    if (!item.file) continue;
-    for (const record of item.file.records) {
-      for (const snapshot of [record.before, record.after]) {
-        if (snapshot?.state === "captured" && snapshot.hash) hashes.add(snapshot.hash);
-      }
-    }
-  }
-  return hashes;
+function computeTurnRevision(flags: readonly string[], changes: readonly TurnChangeSummary[]): string {
+  const parts = [flags.join(","), ...changes.map((change) => `${change.path}=${change.revision ?? change.status}`)];
+  return parts.join(";");
 }
 
-function snapshotsPresent(hashes: Set<string>, source: SessionChangeSource): boolean {
-  if (!source.hasText || hashes.size === 0) return true;
-  for (const hash of hashes) if (!source.hasText(hash)) return false;
-  return true;
-}
-
-function computeSessionChanges(source: SessionChangeSource, diffBudget: DiffBudget): SessionChangeList {
+function computeSessionChangeMetadata(
+  source: SessionChangeSource,
+  isSensitive?: (target: string) => boolean,
+): SessionChangeList {
   const branch = resolveBranch(source.entries, source.leafId);
   const turns = splitIntoTurns(branch.entries);
   const entryTurns = turnMap(turns);
@@ -240,14 +288,13 @@ function computeSessionChanges(source: SessionChangeSource, diffBudget: DiffBudg
       captured.set(anchor, list);
     }
   }
-  const filesForRuns = source.records.map((item) => item.file).filter((file): file is FileChangeSessionFile => Boolean(file));
-  const runFlagsAt = (anchorEntryId: string): string[] => filesForRuns.flatMap((file) =>
+  const runFlagsAt = (anchorEntryId: string): string[] => files.flatMap((file) =>
     Object.values(file.runs).filter((run) => run.anchorEntryId === anchorEntryId).flatMap((run) => run.flags));
   // Runs whose anchor is not a displayed turn of this branch (no tool ran, or
   // the branch moved) still carry the reason the capture is incomplete; the
   // list keeps it so the UI can say it once instead of dropping it.
   const turnAnchors = new Set(turns.map((turn) => turn.anchorEntryId));
-  const captureNotes = [...new Set(filesForRuns.flatMap((file) =>
+  const captureNotes = [...new Set(files.flatMap((file) =>
     Object.values(file.runs).filter((run) => !run.anchorEntryId || !turnAnchors.has(run.anchorEntryId)).flatMap((run) => run.flags)))];
   let anyCaptured = false;
   const lists: TurnChangeList[] = turns.map((turn) => {
@@ -256,15 +303,31 @@ function computeSessionChanges(source: SessionChangeSource, diffBudget: DiffBudg
     const changes: TurnChangeSummary[] = [];
     if (records.length > 0) {
       anyCaptured = true;
-      for (const group of groupRecordsByPath(records).values()) changes.push(summarizeCaptured(group, source, flags, diffBudget));
+      for (const group of groupRecordsByPath(records).values()) {
+        changes.push(summarizeCapturedMetadata(group, files, flags, isSensitive));
+      }
     } else {
-      for (const legacy of legacyChangesForTurn(turn.entries, source.cwd)) {
-        changes.push({ path: legacy.path, status: legacy.kind, added: legacy.added, removed: legacy.removed, flags: [], source: "legacy" });
+      for (const legacy of legacyChangeMetadataForTurn(turn.entries, source.cwd)) {
+        changes.push({
+          path: legacy.path,
+          status: legacy.kind,
+          added: legacy.added,
+          removed: legacy.removed,
+          statsStatus: legacy.statsStatus,
+          revision: legacy.revision,
+          flags: [],
+          source: "legacy",
+        });
       }
     }
-    const order: Record<string, number> = { added: 0, deleted: 1, renamed: 2, modified: 3, partial: 4, "post-only": 5 };
-    changes.sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || a.path.localeCompare(b.path));
-    return { anchorEntryId: turn.anchorEntryId, changes, flags: [...new Set(flags)] };
+    sortSummaries(changes);
+    const uniqueFlags = [...new Set(flags)];
+    return {
+      anchorEntryId: turn.anchorEntryId,
+      changes,
+      flags: uniqueFlags,
+      revision: computeTurnRevision(uniqueFlags, changes),
+    };
   });
   const unreadable = source.records.filter((item) => item.unreadable).map((item) => item.sessionId);
   return {
@@ -280,7 +343,348 @@ function computeSessionChanges(source: SessionChangeSource, diffBudget: DiffBudg
   };
 }
 
-/** One path's change in one turn, with everything the viewer needs; null when the turn or path is unknown. */
+/**
+ * Bounds how many files a single turn's stats call submits concurrently to the
+ * diff worker pool so large turns (>64 changed files) stream through cleanly
+ * instead of tripping the pool's bounded queue limit.
+ */
+const TURN_STATS_SUBMIT_CONCURRENCY = 8;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  signal: AbortSignal | undefined,
+  mapper: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      if (signal?.aborted) {
+        throw Object.assign(new Error("The turn stats request was aborted"), { name: "AbortError" });
+      }
+      const index = nextIndex;
+      if (index >= items.length) return;
+      nextIndex += 1;
+      results[index] = await mapper(items[index]);
+    }
+  }));
+  return results;
+}
+
+export interface ComputeTurnStatsOptions {
+  priority?: "latest" | "visible";
+  signal?: AbortSignal;
+  pool?: FileChangesDiffPool;
+  isSensitive?: (target: string) => boolean;
+}
+
+/**
+ * On-demand line-count stats for ONE displayed turn on the active branch.
+ * Offloads all blob reads and count-only diffs to the bounded worker pool,
+ * never constructing FileDiffMetadata.
+ */
+export async function computeTurnChangeStats(
+  source: SessionChangeSource,
+  anchorEntryId: string,
+  options: ComputeTurnStatsOptions = {},
+): Promise<TurnChangeStatsResponse | null> {
+  const branch = resolveBranch(source.entries, source.leafId);
+  if (branch.state !== "ok") return null;
+  const turns = splitIntoTurns(branch.entries);
+  const turn = turns.find((item) => item.anchorEntryId === anchorEntryId);
+  if (!turn) return null;
+
+  const entryTurns = turnMap(turns);
+  const files = source.records.map((item) => item.file).filter((file): file is FileChangeSessionFile => Boolean(file));
+  const records = files.flatMap((file) => file.records)
+    .filter((record) => recordTurnAnchor(record, files, entryTurns) === anchorEntryId);
+
+  const pool = options.pool ?? getFileChangesDiffPool();
+  const priority = options.priority === "visible" ? DIFF_PRIORITY_STATS_VISIBLE : DIFF_PRIORITY_STATS_LATEST;
+  let incomplete = false;
+  const changes: TurnChangeSummary[] = [];
+
+  if (records.length > 0) {
+    const groups = [...groupRecordsByPath(records).values()];
+    const results = await mapWithConcurrency(groups, TURN_STATS_SUBMIT_CONCURRENCY, options.signal, async (group): Promise<TurnChangeSummary> => {
+      const meta = summarizeNetChangeMetadata(group, { isSensitive: options.isSensitive });
+      if (!meta) {
+        return {
+          path: group[0].path,
+          status: "unavailable",
+          added: null,
+          removed: null,
+          statsStatus: "unavailable",
+          flags: [],
+          source: "captured",
+        };
+      }
+      if (!meta.needsStatsWorker) {
+        return {
+          path: meta.path,
+          renamedFrom: meta.renamedFrom,
+          status: meta.status,
+          added: meta.added,
+          removed: meta.removed,
+          statsStatus: meta.statsStatus,
+          revision: meta.revision,
+          flags: meta.flags,
+          source: "captured",
+        };
+      }
+      // In production `agentDir` is set so the worker reads blobs off the main thread.
+      // Only in-memory unit tests without `agentDir` pass inline text via `readText`.
+      const useInline = !source.agentDir;
+      const beforeText = useInline && meta.before.hash ? source.readText(meta.before.hash) : undefined;
+      const afterText = useInline && meta.after.hash ? source.readText(meta.after.hash) : undefined;
+      try {
+        const computed = await pool.computeCapturedStats({
+          agentDir: source.agentDir,
+          status: meta.status,
+          beforeHash: meta.before.hash,
+          afterHash: meta.after.hash,
+          beforeText,
+          afterText,
+        }, { priority, signal: options.signal });
+        return {
+          path: meta.path,
+          renamedFrom: meta.renamedFrom,
+          status: computed.status,
+          added: computed.added,
+          removed: computed.removed,
+          statsStatus: computed.statsStatus,
+          revision: meta.revision,
+          flags: [...new Set([...meta.flags, ...computed.flags])],
+          source: "captured",
+        };
+      } catch (error) {
+        if ((error as { name?: unknown })?.name === "AbortError") throw error;
+        if (error instanceof FileChangesPoolError && error.retryable) {
+          incomplete = true;
+          return {
+            path: meta.path,
+            renamedFrom: meta.renamedFrom,
+            status: meta.status,
+            added: null,
+            removed: null,
+            statsStatus: "pending",
+            revision: meta.revision,
+            flags: meta.flags,
+            source: "captured",
+          };
+        }
+        throw error;
+      }
+    });
+    changes.push(...results);
+  } else {
+    const raws = legacyRawChangesForTurn(turn.entries, source.cwd);
+    const results = await mapWithConcurrency(raws, TURN_STATS_SUBMIT_CONCURRENCY, options.signal, async (raw): Promise<TurnChangeSummary> => {
+      if (raw.kind !== "partial" || !raw.patch) {
+        return {
+          path: raw.path,
+          status: raw.kind,
+          added: null,
+          removed: null,
+          statsStatus: "unavailable",
+          revision: raw.revision,
+          flags: [],
+          source: "legacy",
+        };
+      }
+      try {
+        const counted = await pool.computeLegacyStats({ patch: raw.patch }, { priority, signal: options.signal });
+        return {
+          path: raw.path,
+          status: raw.kind,
+          added: counted.added,
+          removed: counted.removed,
+          statsStatus: "ready",
+          revision: raw.revision,
+          flags: [],
+          source: "legacy",
+        };
+      } catch (error) {
+        if ((error as { name?: unknown })?.name === "AbortError") throw error;
+        if (error instanceof FileChangesPoolError && error.retryable) {
+          incomplete = true;
+          return {
+            path: raw.path,
+            status: raw.kind,
+            added: null,
+            removed: null,
+            statsStatus: "pending",
+            revision: raw.revision,
+            flags: [],
+            source: "legacy",
+          };
+        }
+        throw error;
+      }
+    });
+    changes.push(...results);
+  }
+
+  sortSummaries(changes);
+  return {
+    version: 1,
+    anchorEntryId,
+    leafId: source.leafId ?? null,
+    changes,
+    ...(incomplete ? { incomplete: true } : {}),
+  };
+}
+
+export interface ComputeTurnDetailOptions {
+  signal?: AbortSignal;
+  pool?: FileChangesDiffPool;
+  isSensitive?: (target: string) => boolean;
+}
+
+/**
+ * On-demand full diff detail for ONE file in ONE turn on the active branch,
+ * offloaded to the bounded worker pool at highest priority (`DETAIL`).
+ */
+export async function computeTurnChangeDetailAsync(
+  source: SessionChangeSource,
+  anchorEntryId: string,
+  targetPath: string,
+  options: ComputeTurnDetailOptions = {},
+): Promise<TurnChangeDetail | null> {
+  const branch = resolveBranch(source.entries, source.leafId);
+  if (branch.state !== "ok") return null;
+  const turns = splitIntoTurns(branch.entries);
+  const turn = turns.find((item) => item.anchorEntryId === anchorEntryId);
+  if (!turn) return null;
+
+  const entryTurns = turnMap(turns);
+  const files = source.records.map((item) => item.file).filter((file): file is FileChangeSessionFile => Boolean(file));
+  const records = files.flatMap((file) => file.records)
+    .filter((record) => recordTurnAnchor(record, files, entryTurns) === anchorEntryId);
+  const group = groupRecordsByPath(records).get(targetPath);
+
+  const pool = options.pool ?? getFileChangesDiffPool();
+
+  if (group && group.length > 0) {
+    const turnFlags = [...new Set(group.flatMap((record) => recordFlags(record, files)))];
+    const meta = summarizeNetChangeMetadata(group, { isSensitive: options.isSensitive });
+    if (!meta) return null;
+
+    // Sensitive files yield zero content and never touch blobs or workers.
+    if (meta.flags.includes("sensitive")) {
+      return {
+        path: meta.path,
+        anchorEntryId,
+        status: "unavailable",
+        added: 0,
+        removed: 0,
+        flags: ["sensitive"],
+        renamedFrom: meta.renamedFrom,
+        steps: meta.steps,
+        turnFlags,
+        source: "captured",
+      };
+    }
+
+    const beforeHash = meta.before.state === "captured" ? meta.before.hash : undefined;
+    const afterHash = meta.after.state === "captured" ? meta.after.hash : undefined;
+
+    if (!meta.canDiff && !beforeHash && !afterHash) {
+      return {
+        path: meta.path,
+        anchorEntryId,
+        status: meta.status,
+        added: 0,
+        removed: 0,
+        flags: meta.flags,
+        renamedFrom: meta.renamedFrom,
+        steps: meta.steps,
+        turnFlags,
+        source: "captured",
+      };
+    }
+
+    const useInline = !source.agentDir;
+    const beforeText = useInline && beforeHash ? source.readText(beforeHash) : undefined;
+    const afterText = useInline && afterHash ? source.readText(afterHash) : undefined;
+
+    const computed = await pool.computeCapturedDetail({
+      agentDir: source.agentDir,
+      name: path.basename(meta.path),
+      status: meta.status,
+      mode: meta.canDiff ? "diff" : "snapshot-only",
+      beforeHash,
+      afterHash,
+      beforeText,
+      afterText,
+    }, { signal: options.signal });
+
+    const flags = [...new Set([...meta.flags, ...computed.flags])];
+    const readable = !flags.includes("sensitive") && !flags.includes("snapshot-expired");
+
+    return {
+      path: meta.path,
+      anchorEntryId,
+      status: computed.status,
+      added: computed.added,
+      removed: computed.removed,
+      flags,
+      renamedFrom: meta.renamedFrom,
+      steps: meta.steps,
+      turnFlags,
+      source: "captured",
+      fileDiff: computed.fileDiff,
+      before: readable && computed.beforeText !== undefined
+        ? { name: path.basename(meta.renamedFrom ?? meta.path), contents: computed.beforeText }
+        : undefined,
+      after: readable && computed.afterText !== undefined
+        ? { name: path.basename(meta.path) }
+        : undefined,
+      afterText: readable ? computed.afterText : undefined,
+    };
+  }
+
+  const raw = legacyRawChangesForTurn(turn.entries, source.cwd).find((change) => change.path === targetPath);
+  if (!raw) return null;
+
+  let added = 0;
+  let removed = 0;
+  let fileDiff = undefined;
+  if (raw.kind === "partial" && raw.patch) {
+    const parsed = await pool.computeLegacyDetail(
+      { patch: raw.patch, singlePatch: raw.singlePatch },
+      { signal: options.signal },
+    );
+    added = parsed.added;
+    removed = parsed.removed;
+    fileDiff = parsed.fileDiff;
+  }
+
+  return {
+    path: raw.path,
+    anchorEntryId,
+    status: raw.kind,
+    fileDiff,
+    added,
+    removed,
+    flags: [],
+    steps: [],
+    turnFlags: [],
+    source: "legacy",
+    patch: raw.patch,
+    afterText: raw.afterText,
+    patchText: raw.patchText,
+  };
+}
+
+/**
+ * Synchronous single-file detail (retained for existing pure unit tests).
+ * Production HTTP routes call `computeTurnChangeDetailAsync` so parsing never
+ * blocks the server main thread.
+ */
 export function turnChangeDetail(source: SessionChangeSource, anchorEntryId: string, targetPath: string): TurnChangeDetail | null {
   const turns = splitIntoTurns(resolveBranch(source.entries, source.leafId).entries);
   const turn = turns.find((item) => item.anchorEntryId === anchorEntryId);
@@ -288,17 +692,12 @@ export function turnChangeDetail(source: SessionChangeSource, anchorEntryId: str
   const entryTurns = turnMap(turns);
   const files = source.records.map((item) => item.file).filter((file): file is FileChangeSessionFile => Boolean(file));
   const records = files.flatMap((file) => file.records)
-    .filter((record) => {
-      return recordTurnAnchor(record, files, entryTurns) === anchorEntryId;
-    });
+    .filter((record) => recordTurnAnchor(record, files, entryTurns) === anchorEntryId);
   const group = groupRecordsByPath(records).get(targetPath);
   if (group && group.length > 0) {
     const flags = group.flatMap((record) => recordFlags(record, files));
-    // One parse per detail, with its own full file budget (not a list's exhausted budget).
     const net = computeNetChange(group, source.readText);
     if (!net) return null;
-    // Only a change with both sides readable offers text: a sensitive or
-    // expired snapshot never reaches the response, even from a stray record.
     const readable = !net.flags.includes("sensitive") && !net.flags.includes("snapshot-expired");
     const beforeText = readable && net.before.state === "captured" ? source.readText(net.before.hash!) : null;
     const afterText = readable && net.after.state === "captured" ? source.readText(net.after.hash!) : null;
@@ -338,7 +737,13 @@ export function turnChangeDetail(source: SessionChangeSource, anchorEntryId: str
   };
 }
 
-/** Totals for a card header, from the same numbers the viewer shows. */
+/** Totals for a card header, summing only ready line counts. */
 export function summarizeTotals(changes: TurnChangeSummary[]): { added: number; removed: number } {
-  return changes.reduce((totals, change) => ({ added: totals.added + change.added, removed: totals.removed + change.removed }), { added: 0, removed: 0 });
+  return changes.reduce((totals, change) => {
+    if (resolveChangeStatsStatus(change) !== "ready") return totals;
+    return {
+      added: totals.added + (change.added ?? 0),
+      removed: totals.removed + (change.removed ?? 0),
+    };
+  }, { added: 0, removed: 0 });
 }

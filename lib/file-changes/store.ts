@@ -92,6 +92,12 @@ export function readChangeText(hash: string | undefined, agentDir?: string): str
   return bytes ? bytes.toString("utf8") : null;
 }
 
+/** Checks blob existence on disk without reading any blob bytes. */
+export function hasChangeBlob(hash: string | undefined, agentDir?: string): boolean {
+  if (!hash) return false;
+  return fileChangesStore(agentDir).hasBlob(hash);
+}
+
 /** Every hash a session's records cite. */
 function recordHashes(file: FileChangeSessionFile, into = new Set<string>()): Set<string> {
   for (const record of file.records) {

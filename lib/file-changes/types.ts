@@ -92,12 +92,19 @@ export interface LegacyChange {
   removed: number;
 }
 
+export type ChangeStatsStatus = "pending" | "ready" | "unavailable";
+
 export interface TurnChangeSummary {
   path: string;
   renamedFrom?: string;
   status: NetChangeStatus | "partial" | "post-only";
-  added: number;
-  removed: number;
+  /** Exact added/removed lines when stats are ready; null while pending or unavailable. */
+  added: number | null;
+  removed: number | null;
+  /** Explicit stat state so pending counts are never mistaken for unavailable or 0 lines. */
+  statsStatus?: ChangeStatsStatus;
+  /** Lightweight metadata revision (no content) for surgical per-file cache invalidation. */
+  revision?: string;
   flags: NetChangeFlag[];
   source: "captured" | "legacy";
 }
@@ -108,6 +115,17 @@ export interface TurnChangeList {
   changes: TurnChangeSummary[];
   /** Capture flags of the runs anchored at this turn and of its records; a turn without records still carries its run's notes. */
   flags: string[];
+  /** Lightweight metadata revision of this turn for surgical cache invalidation. */
+  revision?: string;
+}
+
+export interface TurnChangeStatsResponse {
+  version: number;
+  anchorEntryId: string;
+  leafId: string | null;
+  changes: TurnChangeSummary[];
+  /** True when at least one file hit a transient worker timeout or overload and may be retried. */
+  incomplete?: boolean;
 }
 
 export interface SessionChangeList {

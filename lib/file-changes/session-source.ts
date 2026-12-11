@@ -4,11 +4,12 @@
  * of its fork sources, and the blob reader. The store's maintenance runs
  * here, throttled, so the quota is enforced by ordinary use.
  */
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getRpcSession } from "../rpc-manager";
 import { openSessionManager, readSessionHeader, resolveSessionPath } from "../session-reader";
 import { normalizeToolCalls } from "../normalize";
 import type { AgentMessage, SessionEntry } from "../types";
-import { maintainFileChangesStore, probeSessionRecords, readChangeText, readStoreNotice, readStoreRevision, referencedSessionIds } from "./store";
+import { hasChangeBlob, maintainFileChangesStore, probeSessionRecords, readChangeText, readStoreNotice, readStoreRevision, referencedSessionIds } from "./store";
 import type { SessionChangeSource } from "./turn-changes";
 
 export interface ResolvedChangeSource {
@@ -78,15 +79,17 @@ export async function buildSessionChangeSource(sessionId: string, options: Build
   // reported as expired by the reader, never as an empty diff.
   maintainFileChangesStore();
 
+  const agentDir = getAgentDir();
   return {
     source: {
       sessionId, entries: normalized, leafId: leafToRead, cwd, records,
-      readText: (hash) => readChangeText(hash),
-      hasText: (hash) => readChangeText(hash) !== null,
-      storeRevision: readStoreRevision(),
+      agentDir,
+      readText: (hash) => readChangeText(hash, agentDir),
+      hasText: (hash) => hasChangeBlob(hash, agentDir),
+      storeRevision: readStoreRevision(agentDir),
     },
     filePath,
     live: Boolean(liveRpc),
-    prunedAt: readStoreNotice()?.prunedAt,
+    prunedAt: readStoreNotice(agentDir)?.prunedAt,
   };
 }

@@ -15,6 +15,7 @@ import { ConversationFind } from "./ConversationFind";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import { refreshSessionFileChanges } from "@/lib/file-changes/client";
 import { useSessionFileChanges } from "@/hooks/useSessionFileChanges";
+import { TurnFileStatsVisibilityContext } from "./TurnWrittenFiles";
 import type { FileChangeIntent } from "@/lib/file-viewer-state";
 import type { TurnChangeSummary } from "@/lib/file-changes/types";
 import { buildQuotedSelection } from "@/lib/quoted-selection";
@@ -918,6 +919,10 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
   // the context, and the change list with it, on the branch now shown.
   const sessionChanges = useSessionFileChanges(session?.id ?? sessionIdRef.current, entryIds.at(-1) ?? "");
   const turnChangesByAnchor = useMemo(() => new Map((sessionChanges?.list?.turns ?? []).map((turn) => [turn.anchorEntryId, turn])), [sessionChanges?.list]);
+  const turnStatsVisibility = useMemo(
+    () => ({ scrollRootRef: scrollContainerRef, ready: !loading && !pendingScrollRestore }),
+    [scrollContainerRef, loading, pendingScrollRestore],
+  );
   const dropBusyRef = useRef(false);
   const dropZoneRef = useRef<HTMLDivElement | null>(null);
   const dropGenerationRef = useRef(0);
@@ -1661,6 +1666,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
           }}
         >
           <div style={{ minWidth: 0, padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
+            <TurnFileStatsVisibilityContext.Provider value={turnStatsVisibility}>
             <div ref={messageContentRef} onPointerUp={captureQuotedSelection} style={{ width: "100%", minWidth: 0, maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
             {loading ? (
               <SessionLoadNotice phase={sessionLoadPhase} error={error} hasContent={false} onRetry={retryLoad} />
@@ -2043,6 +2049,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
             <div ref={promptAnchorSpacerRef} aria-hidden="true" />
             <div ref={composerOverlaySpacerRef} aria-hidden="true" />
             </div>
+            </TurnFileStatsVisibilityContext.Provider>
           </div>
         </div>
           <ConversationNavigator

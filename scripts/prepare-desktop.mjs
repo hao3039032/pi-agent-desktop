@@ -327,6 +327,23 @@ async function assembleServer() {
     });
   }
 
+  // The file-changes diff worker (`lib/file-changes/diff-worker.mjs` →
+  // `diff-core.mjs`) runs directly in Node worker_threads from the staged
+  // `lib/file-changes/` directory rather than Webpack's server bundle, so its
+  // bare imports (`diff`, `@pierre/diffs`) must resolve in the staged
+  // `node_modules`. Skip browser-only syntax highlighting packages (`shiki`,
+  // `@pierre/highlights`, `@pierre/theme`), type packages, and source maps so
+  // the desktop payload stays lean and under Windows MAX_PATH.
+  const diffCoreEntry = join(rootDir, "lib", "file-changes", "diff-core.mjs");
+  await stageResolvedClosure({
+    importer: diffCoreEntry,
+    specifiers: await externalPackageSpecifiers(diffCoreEntry, ["diff", "@pierre/diffs"]),
+    sourceRoot: rootDir,
+    stagedNodeModulesDir,
+    excludePackages: ["shiki", "@pierre/highlights", "@pierre/theme"],
+    excludeFile: (src) => src.endsWith(".map") || src.endsWith(".d.ts"),
+  });
+
   // sharp (pulled in by Next's production image optimizer) ships glibc and
   // musl builds of its native libvips on Linux. The AppImage bundler's
   // linuxdeploy walks every ELF under the resources and resolves its

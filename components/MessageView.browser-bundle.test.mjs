@@ -10,7 +10,7 @@ import { build } from "esbuild";
 // compile of the production component, not a mock: zero errors, no Node
 // built-in, no server module, and @pierre only in lazily loaded chunks.
 
-const SERVER_MODULES = /lib\/file-changes\/(net-change|legacy|store|session-source|turn-changes|capture|writer|contract|manifest|delete-hook)\.|lib\/rpc-manager|lib\/session-reader|lib\/session-source|lib\/agent-dir/;
+const SERVER_MODULES = /lib\/file-changes\/(net-change|legacy|store|session-source|turn-changes|capture|writer|contract|manifest|delete-hook|diff-pool|diff-core|diff-worker)\.|lib\/rpc-manager|lib\/session-reader|lib\/session-source|lib\/agent-dir/;
 // The one pi package the message path may hold: pi-ai's partial-JSON parser
 // for a tool call's streamed input (upstream #1324 / #1396). It imports only
 // `partial-json`, nothing of the SDK, Node or the server.

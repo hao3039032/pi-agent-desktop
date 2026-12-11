@@ -242,18 +242,37 @@ export async function externalPackageSpecifiers(file, required = []) {
  * are visited individually, so an undeclared nested leftover does not ride
  * along, and optional dependencies that are not installed are skipped.
  *
- * @param {{ importer: string, specifiers: string[], sourceRoot: string, stagedNodeModulesDir: string }} options
+ * @param {{
+ *   importer: string,
+ *   specifiers: string[],
+ *   sourceRoot: string,
+ *   stagedNodeModulesDir: string,
+ *   excludePackages?: string[],
+ *   excludeFile?: (src: string) => boolean,
+ * }} options
  * @returns {Promise<string[]>} destination directories written
  */
-export async function stageResolvedClosure({ importer, specifiers, sourceRoot, stagedNodeModulesDir }) {
+export async function stageResolvedClosure({
+  importer,
+  specifiers,
+  sourceRoot,
+  stagedNodeModulesDir,
+  excludePackages = [],
+  excludeFile,
+}) {
+  const excluded = new Set(excludePackages);
+  const isExcludedPackage = (name) => excluded.has(name) || name.startsWith("@types/");
   const sourceNodeModules = join(sourceRoot, "node_modules");
   /** @type {{ from: string, name: string, required: boolean }[]} */
-  const pending = specifiers.map((name) => ({ from: importer, name, required: true }));
+  const pending = specifiers
+    .filter((name) => !isExcludedPackage(name))
+    .map((name) => ({ from: importer, name, required: true }));
   const seen = new Set();
   const written = [];
 
   while (pending.length > 0) {
     const { from, name, required } = pending.shift();
+    if (isExcludedPackage(name)) continue;
     const resolved = await resolveInstalledPackage(from, name, sourceRoot);
     if (!resolved) {
       if (required) {
@@ -274,7 +293,11 @@ export async function stageResolvedClosure({ importer, specifiers, sourceRoot, s
     await cp(resolved, destination, {
       recursive: true,
       force: true,
-      filter: (src) => !relative(resolved, src).split(/[\\/]/).includes("node_modules"),
+      filter: (src) => {
+        if (relative(resolved, src).split(/[\\/]/).includes("node_modules")) return false;
+        if (excludeFile && excludeFile(src)) return false;
+        return true;
+      },
     });
     written.push(destination);
 
@@ -287,10 +310,12 @@ export async function stageResolvedClosure({ importer, specifiers, sourceRoot, s
     const requiredDeps = Object.keys(manifest.dependencies ?? {});
     const optionalDeps = Object.keys(manifest.optionalDependencies ?? {});
     for (const dep of requiredDeps) {
-      pending.push({ from: join(resolved, "package.json"), name: dep, required: true });
+      if (!isExcludedPackage(dep)) {
+        pending.push({ from: join(resolved, "package.json"), name: dep, required: true });
+      }
     }
     for (const dep of optionalDeps) {
-      if (!requiredDeps.includes(dep)) {
+      if (!requiredDeps.includes(dep) && !isExcludedPackage(dep)) {
         pending.push({ from: join(resolved, "package.json"), name: dep, required: false });
       }
     }

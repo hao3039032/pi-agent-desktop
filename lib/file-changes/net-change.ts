@@ -1,28 +1,44 @@
 /**
  * The net change of one path over a displayed turn: the first step's preimage
  * to the last step's postimage, so A→B→C reads as A→C and A→B→A as no
- * change, while every step stays listed as provenance. The line counts come
- * from the same @pierre/diffs parse the viewer renders (`fileDiff`), so the
- * card and the side panel can never disagree.
+ * change, while every step stays listed as provenance.
+ *
+ * Metadata summarization (`summarizeNetChangeMetadata`) reads no blobs and
+ * runs no diffs: it computes status, flags, provenance steps, and revision
+ * tokens from capture records alone. Line counting (`countNetDiff`) and full
+ * diff parsing (`parseFullNetDiff`) share the exact same comparison rules in
+ * `diff-core.mjs`, and production API routes execute both in the dedicated
+ * worker pool (`diff-pool.ts`).
  */
 import path from "path";
 import os from "node:os";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { parseDiffFromFile, type FileDiffMetadata, type ParseDiffOptions } from "@pierre/diffs";
+import type { FileDiffMetadata } from "@pierre/diffs";
 import { isSensitivePath } from "./contract.mjs";
-import type { ChangeProvenanceStep, FileChangeRecord, FileChangeSnapshot, NetChange, NetChangeFlag, NetChangeStatus } from "./types";
+import {
+  DIFF_LIST_BUDGET_MS,
+  DIFF_TIMEOUT_MS,
+  countNetDiff,
+  diffLineCounts,
+  parseFullNetDiff,
+} from "./diff-core.mjs";
+import type {
+  ChangeProvenanceStep,
+  ChangeStatsStatus,
+  FileChangeRecord,
+  FileChangeSnapshot,
+  NetChange,
+  NetChangeFlag,
+  NetChangeStatus,
+} from "./types";
+
+export { DIFF_LIST_BUDGET_MS, DIFF_TIMEOUT_MS, countNetDiff, diffLineCounts };
 
 const DIFF_CACHE_LIMIT = 200;
 // Parsed diffs retain both sets of lines. Bound retained input as well as entry count.
 const DIFF_CACHE_CHARS = 8 * 1024 * 1024;
 const diffCache = new Map<string, { diff: FileDiffMetadata | null; chars: number }>();
 let cachedChars = 0;
-export const DIFF_TIMEOUT_MS = 200;
-export const DIFF_LIST_BUDGET_MS = 500;
-const MAX_DIFF_CHARS = 2 * 1024 * 1024;
-const MAX_DIFF_LINES = 100_000;
-const MAX_DIFF_LINE_CHARS = 16_384;
-const MAX_EDIT_LENGTH = 2048;
 
 /** A cooperative CPU budget, not a timer (a timer cannot interrupt synchronous JS). */
 export interface DiffBudget { deadline: number }
@@ -34,20 +50,6 @@ class DiffUnavailableError extends Error {
   constructor(readonly flag: "diff-too-complex" | "diff-deferred") {
     super(flag);
   }
-}
-
-function withinDiffInputLimits(text: string): boolean {
-  if (text.length > MAX_DIFF_CHARS) return false;
-  let lines = 1;
-  let start = 0;
-  for (let i = 0; i < text.length; i++) {
-    if (i - start > MAX_DIFF_LINE_CHARS) return false;
-    if (text.charCodeAt(i) === 10) {
-      if (++lines > MAX_DIFF_LINES) return false;
-      start = i + 1;
-    }
-  }
-  return true;
 }
 
 function cacheDiff(key: string | null, diff: FileDiffMetadata | null, chars: number): void {
@@ -73,46 +75,19 @@ export function parseNetDiff(name: string, beforeText: string, afterText: string
     return cached.diff;
   }
   if (budget && performance.now() >= budget.deadline) throw new DiffUnavailableError("diff-deferred");
-  if (!withinDiffInputLimits(beforeText) || !withinDiffInputLimits(afterText)) {
-    cacheDiff(key, null, 0);
-    throw new DiffUnavailableError("diff-too-complex");
-  }
-  const timeout = Math.min(DIFF_TIMEOUT_MS, budget ? Math.floor(budget.deadline - performance.now()) : DIFF_TIMEOUT_MS);
-  if (timeout <= 0) throw new DiffUnavailableError("diff-deferred");
-  // @pierre's common options type omits jsdiff's abortable options. Explicitly select
-  // jsdiff (no WASM fallback): it checks timeout/edit distance inside its Myers loop.
-  // Do not run the subsequent unbudgeted similarity realignment on large change blocks.
-  const options: ParseDiffOptions & { timeout: number; maxEditLength: number } = {
-    preferredDiffLib: "jsdiff", stripTrailingCr: true, disableLineMatching: true,
-    timeout, maxEditLength: beforeText && afterText ? MAX_EDIT_LENGTH : 2 * MAX_DIFF_LINES,
-  };
-  let fileDiff: FileDiffMetadata;
-  try {
-    fileDiff = parseDiffFromFile(
-      { name, contents: beforeText, ...(beforeHash ? { cacheKey: beforeHash } : {}) },
-      { name, contents: afterText, ...(afterHash ? { cacheKey: afterHash } : {}) },
-      options, true,
-    );
-  } catch {
-    // jsdiff returns no patch when its budget is exhausted; @pierre then throws.
-    // A parser failure is likewise unavailable, never a successful zero-line change.
+  const timeoutMs = Math.min(DIFF_TIMEOUT_MS, budget ? Math.floor(budget.deadline - performance.now()) : DIFF_TIMEOUT_MS);
+  if (timeoutMs <= 0) throw new DiffUnavailableError("diff-deferred");
+  const parsed = parseFullNetDiff(name, beforeText, afterText, beforeHash, afterHash, {
+    timeoutMs,
+    shortenedBudget: timeoutMs < DIFF_TIMEOUT_MS,
+  });
+  if (!parsed.ok) {
     // A shortened request budget must not poison a later detail's full file budget.
-    if (timeout === DIFF_TIMEOUT_MS) cacheDiff(key, null, 0);
-    throw new DiffUnavailableError(timeout === DIFF_TIMEOUT_MS ? "diff-too-complex" : "diff-deferred");
+    if (parsed.flag === "diff-too-complex") cacheDiff(key, null, 0);
+    throw new DiffUnavailableError(parsed.flag);
   }
-  cacheDiff(key, fileDiff, beforeText.length + afterText.length);
-  return fileDiff;
-}
-
-/** Lines one side of a diff gained or lost, by its hunks. */
-export function diffLineCounts(fileDiff: Pick<FileDiffMetadata, "hunks">): { added: number; removed: number } {
-  let added = 0;
-  let removed = 0;
-  for (const hunk of fileDiff.hunks) {
-    added += hunk.additionLines;
-    removed += hunk.deletionLines;
-  }
-  return { added, removed };
+  cacheDiff(key, parsed.fileDiff, beforeText.length + afterText.length);
+  return parsed.fileDiff;
 }
 
 const UNREAD_STATES: FileChangeSnapshot["state"][] = ["pending", "unknown"];
@@ -166,19 +141,43 @@ export interface ComputeNetChangeOptions {
 
 const defaultSensitive = (target: string) => isSensitivePath(target, os.homedir(), getAgentDir());
 
+export interface CapturedNetMetadata {
+  path: string;
+  renamedFrom?: string;
+  status: NetChangeStatus;
+  flags: NetChangeFlag[];
+  statsStatus: ChangeStatsStatus;
+  added: number | null;
+  removed: number | null;
+  before: FileChangeSnapshot;
+  after: FileChangeSnapshot;
+  targetBefore?: FileChangeSnapshot;
+  steps: ChangeProvenanceStep[];
+  /** True when the stats worker must verify blobs / count lines for this file. */
+  needsStatsWorker: boolean;
+  /** True when the detail route can compute a text diff (vs snapshot-only / redacted). */
+  canDiff: boolean;
+  /** Lightweight metadata revision token (no blob content) for surgical cache invalidation. */
+  revision: string;
+}
+
 /**
- * Folds a turn's records for one path into its net change. Records must all
- * name the same final path (a rename's records name the destination).
- * `readText` returns a stored blob's text, or null when it was pruned: a
- * missing side makes the change `unavailable` with `snapshot-expired`, never
- * a clean "modified, 0 lines". A sensitive path yields no content at all.
+ * Pure metadata fold of a turn's records for one path (`first-before -> last-after`).
+ * Reads zero blobs and performs zero diffs. Preserves sensitive redaction,
+ * rename/unchanged/binary/oversize/interrupted/baseline-missing semantics, and
+ * emits an explicit `statsStatus` so pending counts are never mistaken for
+ * unavailable files or 0-line changes.
  */
-export function computeNetChange(records: FileChangeRecord[], readText: (hash: string) => string | null, options: ComputeNetChangeOptions = {}): NetChange | null {
+export function summarizeNetChangeMetadata(
+  records: FileChangeRecord[],
+  options: Pick<ComputeNetChangeOptions, "isSensitive"> = {},
+): CapturedNetMetadata | null {
   const ordered = [...records].sort((a, a2) => a.time - a2.time);
   const first = ordered[0];
   if (!first) return null;
   const last = ordered[ordered.length - 1];
   const renamedFrom = ordered.find((record) => record.renamedFrom)?.renamedFrom;
+  const steps = ordered.map(toStep);
   const sensitive = options.isSensitive ?? defaultSensitive;
   if (sensitive(last.path) || (renamedFrom && sensitive(renamedFrom))) {
     const redacted: FileChangeSnapshot = { state: "sensitive" };
@@ -186,23 +185,120 @@ export function computeNetChange(records: FileChangeRecord[], readText: (hash: s
       path: last.path,
       renamedFrom,
       status: "unavailable",
-      added: 0,
-      removed: 0,
       flags: ["sensitive"],
+      statsStatus: "unavailable",
+      added: null,
+      removed: null,
       before: redacted,
       after: redacted,
       targetBefore: first.targetBefore ? redacted : undefined,
-      steps: ordered.map(toStep),
+      steps,
+      needsStatsWorker: false,
+      canDiff: false,
+      revision: `c:sensitive:${last.path}:${steps.length}`,
     };
   }
+
   const before = first.before;
   const after = last.after;
-  // A middle step whose postimage was never read breaks the chain: the next
-  // step's preimage is then whatever that step saw, which is still the truth
-  // of the disk at that moment, so the net stays first→last; the flag says a
-  // step is missing.
-  let status = statusFromSnapshots(before, after, Boolean(renamedFrom));
+  const status = statusFromSnapshots(before, after, Boolean(renamedFrom));
   const flags = flagsFor(ordered, before);
+  if (status === "unavailable" && (before.state === "captured" || after.state === "captured")) {
+    // One side exists as text: the viewer can still show it, without a diff.
+    flags.push("baseline-missing");
+  }
+  const uniqueFlags = [...new Set(flags)];
+
+  let statsStatus: ChangeStatsStatus = "unavailable";
+  let added: number | null = null;
+  let removed: number | null = null;
+  let needsStatsWorker = false;
+  let canDiff = false;
+
+  if ((status === "modified" || status === "renamed") && before.hash && after.hash) {
+    statsStatus = "pending";
+    needsStatsWorker = true;
+    canDiff = true;
+  } else if (status === "added" && after.hash) {
+    statsStatus = "pending";
+    needsStatsWorker = true;
+    canDiff = true;
+  } else if (status === "deleted" && before.hash) {
+    statsStatus = "pending";
+    needsStatsWorker = true;
+    canDiff = true;
+  } else if (status === "unchanged") {
+    if (before.hash) {
+      // Unchanged with captured hash still verifies blob presence (snapshot-expired) in worker stats.
+      statsStatus = "pending";
+      needsStatsWorker = true;
+      canDiff = true;
+    } else {
+      statsStatus = "ready";
+      added = 0;
+      removed = 0;
+      needsStatsWorker = false;
+      canDiff = false;
+    }
+  }
+
+  const stepToken = steps.map((step) => `${step.toolCallId}:${step.time}:${step.isError ? 1 : 0}:${step.interrupted ? 1 : 0}`).join(",");
+  const revision = [
+    "c",
+    status,
+    renamedFrom ?? "",
+    before.state,
+    before.hash ?? "",
+    after.state,
+    after.hash ?? "",
+    uniqueFlags.join(","),
+    stepToken,
+  ].join("|");
+
+  return {
+    path: last.path,
+    renamedFrom,
+    status,
+    flags: uniqueFlags,
+    statsStatus,
+    added,
+    removed,
+    before,
+    after,
+    targetBefore: first.targetBefore,
+    steps,
+    needsStatsWorker,
+    canDiff,
+    revision,
+  };
+}
+
+/**
+ * Folds a turn's records for one path into its net change synchronously.
+ * Used by unit tests and pure helpers; production HTTP routes offload both
+ * stats counting and full detail parsing to `diff-pool.ts`.
+ */
+export function computeNetChange(records: FileChangeRecord[], readText: (hash: string) => string | null, options: ComputeNetChangeOptions = {}): NetChange | null {
+  const meta = summarizeNetChangeMetadata(records, { isSensitive: options.isSensitive });
+  if (!meta) return null;
+  if (meta.flags.includes("sensitive")) {
+    return {
+      path: meta.path,
+      renamedFrom: meta.renamedFrom,
+      status: "unavailable",
+      added: 0,
+      removed: 0,
+      flags: ["sensitive"],
+      before: meta.before,
+      after: meta.after,
+      targetBefore: meta.targetBefore,
+      steps: meta.steps,
+    };
+  }
+  const before = meta.before;
+  const after = meta.after;
+  let status = meta.status;
+  const flags = [...meta.flags];
   let added = 0;
   let removed = 0;
   let fileDiff: FileDiffMetadata | undefined;
@@ -229,11 +325,11 @@ export function computeNetChange(records: FileChangeRecord[], readText: (hash: s
     if (status !== "unchanged" && (oldText?.includes("\r\n") || newText?.includes("\r\n"))) flags.push("line-endings-normalized");
     try {
       if ((status === "modified" || status === "renamed") && before.hash && after.hash) {
-        fileDiff = parseNetDiff(path.basename(last.path), oldText!, newText!, before.hash, after.hash, options.diffBudget);
+        fileDiff = parseNetDiff(path.basename(meta.path), oldText!, newText!, before.hash, after.hash, options.diffBudget);
       } else if (status === "added" && after.hash) {
-        fileDiff = parseNetDiff(path.basename(last.path), "", newText!, undefined, after.hash, options.diffBudget);
+        fileDiff = parseNetDiff(path.basename(meta.path), "", newText!, undefined, after.hash, options.diffBudget);
       } else if (status === "deleted" && before.hash) {
-        fileDiff = parseNetDiff(path.basename(last.path), oldText!, "", before.hash, undefined, options.diffBudget);
+        fileDiff = parseNetDiff(path.basename(meta.path), oldText!, "", before.hash, undefined, options.diffBudget);
       }
       if (fileDiff) ({ added, removed } = diffLineCounts(fileDiff));
     } catch (error) {
@@ -242,21 +338,17 @@ export function computeNetChange(records: FileChangeRecord[], readText: (hash: s
       flags.push(error.flag);
     }
   }
-  if (status === "unavailable" && !missing && !flags.includes("diff-too-complex") && !flags.includes("diff-deferred") && (before.state === "captured" || after.state === "captured")) {
-    // One side exists as text: the viewer can still show it, without a diff.
-    flags.push("baseline-missing");
-  }
   return {
-    path: last.path,
-    renamedFrom,
+    path: meta.path,
+    renamedFrom: meta.renamedFrom,
     status,
     added,
     removed,
     flags: [...new Set(flags)],
     before,
     after,
-    targetBefore: first.targetBefore,
-    steps: ordered.map(toStep),
+    targetBefore: meta.targetBefore,
+    steps: meta.steps,
     fileDiff,
   };
 }
