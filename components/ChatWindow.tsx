@@ -1528,7 +1528,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
     return <SessionLoadNotice phase={sessionLoadPhase} error={error} hasContent={false} onRetry={retryLoad} />;
   }
 
-  const shownExtensionWidgets = visibleExtensionWidgets(extensionWidgets);
+  const shownExtensionWidgets = visibleExtensionWidgets(extensionWidgets, chatOnly ? undefined : messageKeySessionId ?? undefined);
   const aboveEditorWidgets = shownExtensionWidgets.filter((widget) => widget.placement !== "belowEditor");
   const belowEditorWidgets = shownExtensionWidgets.filter((widget) => widget.placement === "belowEditor");
   const hasExtensionStatus = formatExtensionStatusLine(extensionStatuses).length > 0;
@@ -1738,7 +1738,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                   <MessageView
                     key={`${keyPrefix}-view-${messageKey}`}
                     message={msg}
-                    toolsPending={agentRunning && idx > lastUserIdx}
+                    toolsPending={agentRunning && idx > lastAnchorIdx && !(msg.role === "assistant" && msg.stopReason === "aborted")}
                     toolResults={toolResultsMap}
                     modelNames={modelNames}
                     cwd={messageCwd}
@@ -1850,8 +1850,11 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                 // (the gallery stays outside the folded process): every view of this
                 // turn, and the live message, learns the gallery's id from here.
                 const turnImageId = `turn-images-${encodeURIComponent(messageKeySessionId ?? "new")}-${encodeURIComponent(String(messageKeys[groupStartIdx] ?? groupStartIdx))}`;
-                const turnMessages = messages.slice(userIdx + 1, endIdx);
-                const turnImageKeys = messageKeys.slice(userIdx + 1, endIdx);
+                // An extension's visible model-image can itself open this turn. Include the
+                // anchor in gallery collection (user images are not deliverables), since its
+                // standalone renderer is suppressed in favor of this unique gallery outlet.
+                const turnMessages = messages.slice(groupStartIdx, endIdx);
+                const turnImageKeys = messageKeys.slice(groupStartIdx, endIdx);
                 if (streamingMessage) turnMessages.push(streamingMessage);
                 const turnImages = collectTurnResultImages(turnMessages, toolResultsMap, turnImageKeys);
                 const turnImageTarget = turnImages.length ? turnImageId : null;

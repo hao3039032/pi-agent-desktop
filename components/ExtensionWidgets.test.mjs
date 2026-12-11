@@ -4,6 +4,8 @@ import test from "node:test";
 import { createJiti } from "jiti";
 
 const source = await readFile(new URL("./ExtensionWidgets.tsx", import.meta.url), "utf8");
+const chatSource = await readFile(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
+const visibility = await createJiti(import.meta.url, { tsconfigPaths: true }).import("../lib/extension-widgets.ts");
 
 const jiti = createJiti(import.meta.url, {
   jsx: { runtime: "automatic" },
@@ -149,6 +151,23 @@ test("keeps one-line widgets compact but expandable", () => {
   assert.doesNotMatch(html, /extension-widget-line-count/);
   assert.doesNotMatch(html, />ready</);
   assert.doesNotMatch(html, /<pre/);
+});
+
+test("ChatWindow's parent filter preserves empty fleet controls only in project sessions", () => {
+  const start = chatSource.indexOf("  const shownExtensionWidgets = ");
+  const end = chatSource.indexOf("  const hasExtensionStatus = ", start);
+  assert.ok(start >= 0 && end > start);
+  const select = new Function("extensionWidgets", "chatOnly", "messageKeySessionId", ...Object.keys(visibility),
+    chatSource.slice(start, end) + "return [...aboveEditorWidgets, ...belowEditorWidgets];");
+  for (const placement of ["aboveEditor", "belowEditor"]) for (const lines of [[], [" "], ["\u001b[0m"]]) {
+    const widgets = [{ key: "subagent-fleet-status", lines, placement }, { key: "empty-other", lines, placement }];
+    const project = select(widgets, false, "s1", ...Object.values(visibility));
+    const html = renderWidgets({ sessionId: "s1", widgets: project });
+    assert.match(html, /subagent-fleet-status/);
+    assert.doesNotMatch(html, /empty-other/);
+    assert.equal(select(widgets, true, "chat", ...Object.values(visibility)).length, 0);
+    assert.equal(select(widgets, false, null, ...Object.values(visibility)).length, 0);
+  }
 });
 
 test("only the package's exact fleet widget keys get native controls", () => {

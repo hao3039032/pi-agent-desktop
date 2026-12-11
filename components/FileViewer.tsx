@@ -1903,6 +1903,10 @@ function TextFileViewer({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [displayMode, mentionLineRange, onMentionLines]);
 
+  // A truncated response's final line may be partial. Do not finish a range jump until
+  // the complete end line is loaded (or EOF proves no more lines exist).
+  const targetLineLoaded = !targetLines || !data?.truncated || sourceLines.length > targetLines.end;
+
   useEffect(() => {
     if (!scrollRestorePendingRef.current || loading) return;
     if (error && !isDeletedDiff && !hasChangeView) return;
@@ -1914,6 +1918,7 @@ function TextFileViewer({
     if (!content) return;
 
     if (targetLines && effectiveDisplayMode === "source" && !isBinary) {
+      if (!targetLineLoaded) return;
       if (scrollToSourceLines(content, targetLines)) {
         scrollRestorePendingRef.current = false;
         return;
@@ -1976,15 +1981,16 @@ function TextFileViewer({
     hasChangeView,
     change.loading,
     targetLines,
+    targetLineLoaded,
   ]);
 
-  // A link to lines past the first page keeps loading until they are on screen.
-  const targetLineLoaded = !targetLines || !data?.truncated || sourceLines.length > targetLines.start;
+  // Keep requesting pages while the range is incomplete, independently of finding its start.
   useEffect(() => {
-    if (targetLineLoaded || error || !scrollRestorePendingRef.current || loadingMore || !data?.truncated) return;
+    if (targetLineLoaded || error || !scrollRestorePendingRef.current || loading || loadingMore
+      || !data?.truncated || effectiveDisplayMode !== "source" || isBinary || !diskViewActive) return;
     setLoadingMore(true);
     void fetchContent(filePath, data.nextOffset).finally(() => setLoadingMore(false));
-  }, [data, error, fetchContent, filePath, loadingMore, targetLineLoaded]);
+  }, [data, error, fetchContent, filePath, loading, loadingMore, targetLineLoaded, effectiveDisplayMode, isBinary, diskViewActive]);
 
   // A disk view whose content has not been asked for yet (the reader just
   // left the turn's change, whose disk requests were never made): the pane
@@ -2209,10 +2215,14 @@ function TextFileViewer({
         </div>
       )}
 
-      {/* Content area */}
+      {/* Explicit scrolling/selection while target pages load cancels the line jump;
+          programmatic layout/scroll events do not take ownership from it. */}
       <div
         ref={contentRef}
         className="file-viewer-content"
+        onWheelCapture={() => { if (targetLines) scrollRestorePendingRef.current = false; }}
+        onTouchMoveCapture={() => { if (targetLines) scrollRestorePendingRef.current = false; }}
+        onPointerDownCapture={() => { if (targetLines) scrollRestorePendingRef.current = false; }}
         onScrollCapture={(event) => {
           // The pane itself, or the diff's virtualizer inside it, whichever scrolled.
           const target = event.target;

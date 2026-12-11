@@ -93,6 +93,63 @@ test("lightweight source rows are skipped for highlighted, diff, and preview vie
   assert.deepEqual(marked, [10, 11, 12]);
 });
 
+test("a line range spanning content pages keeps loading through its end before restoring scroll", async () => {
+  const viewer = sourceFile.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "TextFileViewer");
+  const effectBodies = viewer.body.statements.filter((node) => ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+    && node.expression.expression.getText(sourceFile) === "useEffect").map((node) => node.expression.arguments[0].body.getText(sourceFile));
+  const restore = effectBodies.find((body) => body.includes("scrollToSourceLines(content, targetLines)"));
+  const load = effectBodies.find((body) => body.includes("targetLineLoaded") && body.includes("fetchContent"));
+  const targetLoaded = viewer.body.statements.find((node) => ts.isVariableStatement(node)
+    && node.declarationList.declarations.some((d) => d.name.getText(sourceFile) === "targetLineLoaded"));
+  assert.ok(restore && load && targetLoaded, "execute the viewer's actual restore and auto-page effects");
+  const execute = (body, scope) => new Function(...Object.keys(scope), ts.transpile(body, { target: ts.ScriptTarget.ES2022 }))(...Object.values(scope));
+  const ref = { current: true }, calls = [], scrolls = [];
+  const scope = {
+    data: { content: "line\n".repeat(999) + "partial", truncated: true, nextOffset: 1000 },
+    targetLines: { start: 990, end: 1020 }, sourceLines: Array(1000).fill("line"),
+    scrollRestorePendingRef: ref, loading: false, loadingMore: false, error: null,
+    isDeletedDiff: false, hasChangeView: false, requestedInitialDisplayMode: "source", gitDiffResolved: true,
+    hasGitDiff: false, displayMode: "source", effectiveDisplayMode: "source", wantsChange: false, change: {}, isBinary: false, diskViewActive: true,
+    contentRef: { current: {} }, filePath: "fixture.txt", setLoadingMore() {},
+    fetchContent: async (_path, offset) => { calls.push(offset); },
+    scrollToSourceLines: (_content, lines) => { scrolls.push(lines); return true; },
+    viewerStateRef: { current: { scrollTop: 0, scrollLeft: 0 } },
+  };
+  const run = () => {
+    delete scope.targetLineLoaded;
+    scope.targetLineLoaded = execute(targetLoaded.getText(sourceFile) + "\nreturn targetLineLoaded;", scope);
+    execute(restore, scope);
+    execute(load, scope);
+  };
+  run();
+  assert.equal(ref.current, true, "having only the first line must not finish the range jump");
+  assert.deepEqual(calls, [1000]);
+  assert.equal(scrolls.length, 0, "wait for the entire range so the first fragment does not jump twice");
+  scope.sourceLines = Array(1021).fill("line"); scope.data.nextOffset = 2000;
+  run();
+  assert.equal(ref.current, false);
+  assert.equal(scrolls.length, 1);
+  assert.deepEqual(calls, [1000]);
+  run();
+  assert.equal(scrolls.length, 1, "later renders preserve the reader's scroll");
+  // A target past EOF settles at available content rather than requesting forever.
+  ref.current = true; scope.targetLines = { start: 990, end: 9000 }; scope.data.truncated = false;
+  run();
+  assert.equal(ref.current, false);
+  assert.deepEqual(calls, [1000]);
+  // Explicit reader interaction cancels the pending jump; an in-flight page may still land,
+  // but neither another page nor a scroll restoration is scheduled for it.
+  ref.current = true; scope.data.truncated = true; scope.targetLines = { start: 990, end: 9000 };
+  const wheel = source.match(/onWheelCapture=\{\(\) => (\{[^\n]+\})\}/)?.[1];
+  assert.ok(wheel);
+  execute(wheel, scope);
+  const priorScrolls = scrolls.length;
+  run();
+  assert.equal(ref.current, false);
+  assert.deepEqual(calls, [1000]);
+  assert.equal(scrolls.length, priorScrolls);
+});
+
 test("markdown preview links carry PDF pages and line ranges", () => {
   assert.match(source, /resolveLocalFileLink\(href, markdownDirectory, cwd \?\? markdownDirectory\)/);
   assert.match(source, /onOpenFile\(linkedFile\.path, linkedFile\.target\)/);

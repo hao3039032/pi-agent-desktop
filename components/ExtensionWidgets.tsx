@@ -4,27 +4,13 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode 
 import { useI18n } from "@/hooks/useI18n";
 import { AnsiText } from "@/components/AnsiText";
 import type { ExtensionWidgetItem } from "@/lib/types";
-import { visibleExtensionWidgets } from "@/lib/extension-widgets";
+import { isSubagentFleetWidget, visibleExtensionWidgets } from "@/lib/extension-widgets";
+export { isSubagentFleetWidget } from "@/lib/extension-widgets";
 import { SubagentFleetPanel } from "./SubagentFleetPanel";
-
-// Public widget identities emitted by pi-subagents, not tool-name heuristics.
-// The API independently verifies that the package is loaded in this session.
-export function isSubagentFleetWidget(key: string): boolean {
-  return key === "subagent-fleet-status" || key === "subagent-async";
-}
 
 /** A fleet widget in a project session shows its native controls in place of its lines. */
 function hasNativeControls(widget: ExtensionWidgetItem, sessionId?: string): boolean {
   return Boolean(sessionId && isSubagentFleetWidget(widget.key));
-}
-
-/**
- * The widgets that get a trigger: those with visible lines (lib/extension-widgets.ts), and in a
- * project session the fleet widgets, whose native controls stand in for what they render.
- */
-function shownExtensionWidgets(widgets: ExtensionWidgetItem[], sessionId?: string): ExtensionWidgetItem[] {
-  const visible = new Set(visibleExtensionWidgets(widgets).map((widget) => widget.key));
-  return widgets.filter((widget) => visible.has(widget.key) || hasNativeControls(widget, sessionId));
 }
 
 export const DEFAULT_EXPANDED_WIDGET_LINES = 3;
@@ -55,7 +41,7 @@ export function getUpdatedExtensionWidgetKeys(
 }
 
 function getDefaultExpandedWidgetKey(widgets: ExtensionWidgetItem[], sessionId?: string): string | null {
-  return shownExtensionWidgets(widgets, sessionId).find((widget) => {
+  return visibleExtensionWidgets(widgets, sessionId).find((widget) => {
     if (hasNativeControls(widget, sessionId)) return false;
     const lineCount = widget.lines.length;
     return lineCount > 1 && lineCount <= DEFAULT_EXPANDED_WIDGET_LINES;
@@ -131,7 +117,7 @@ export function ExtensionWidgets(
     updateClearTimersRef.current.clear();
   }, []);
 
-  const shownWidgets = shownExtensionWidgets(widgets, sessionId);
+  const shownWidgets = visibleExtensionWidgets(widgets, sessionId);
   if (shownWidgets.length === 0) return null;
 
   const expandedWidget = shownWidgets.find((widget) => widget.key === expandedWidgetKey);

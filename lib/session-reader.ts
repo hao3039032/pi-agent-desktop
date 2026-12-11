@@ -10,6 +10,7 @@ import type { AgentMessage, ImageContent, SessionEntry, SessionHeader, SessionIn
 import { normalizeToolCalls } from "./normalize";
 import { withoutMessageSignatures } from "./message-signatures";
 import { getThinkingPreview, getTurnAnchors, isSubagentNotificationType, type TurnAnchorMessage } from "./message-display";
+import { turnAnchorShape as projectTurnAnchorShape } from "./file-changes/turn-anchors.mjs";
 import { projectIdentityKey } from "./project-identity";
 import { sessionPathKey } from "./session-path";
 import { skillExpansionToCommand } from "./slash-display";
@@ -900,18 +901,7 @@ export function buildSessionContext(
  * without converting the entry's body.
  */
 function turnAnchorShape(entry: SessionEntry): TurnAnchorMessage | null {
-  switch (entry.type) {
-    case "message":
-      return entry.message.role === "system" ? null : entry.message as AgentMessage;
-    case "compaction":
-      return { role: "custom", customType: "compaction", display: true };
-    case "branch_summary":
-      return entry.summary ? { role: "user" } : null;
-    case "custom_message":
-      return { role: "custom", customType: entry.customType, display: entry.display };
-    default:
-      return null;
-  }
+  return projectTurnAnchorShape(entry) as TurnAnchorMessage | null;
 }
 
 /**

@@ -8,7 +8,7 @@
  */
 import path from "path";
 import type { SessionEntry } from "../types";
-import { isMessageGroupAnchor } from "../message-display";
+import { getEntryTurnAnchors } from "./turn-anchors.mjs";
 import { computeNetChange } from "./net-change";
 import { legacyChangesForTurn } from "./legacy";
 import type { FileChangeRecord, FileChangeSessionFile, SessionChangeList, TurnChangeDetail, TurnChangeList, TurnChangeSummary } from "./types";
@@ -81,9 +81,9 @@ export function branchEntries(entries: SessionEntry[], leafId: string | null): S
 export function splitIntoTurns(branch: SessionEntry[]): Turn[] {
   const turns: Turn[] = [];
   let current: Turn | null = null;
-  for (const entry of branch) {
-    const isAnchor = entry.type === "message" && entry.message && isMessageGroupAnchor(entry.message as Parameters<typeof isMessageGroupAnchor>[0]);
-    if (isAnchor) {
+  const anchors = getEntryTurnAnchors(branch);
+  for (const [index, entry] of branch.entries()) {
+    if (anchors[index]) {
       current = { anchorEntryId: entry.id, entries: [entry] };
       turns.push(current);
       continue;
@@ -97,6 +97,22 @@ function anchoredRecord(record: FileChangeRecord, files: FileChangeSessionFile[]
   if (record.anchorEntryId) return record.anchorEntryId;
   const run = files.find((file) => file.sessionId === record.sessionId)?.runs[record.runId];
   return run?.anchorEntryId ?? null;
+}
+
+/**
+ * Old captures used only context-free anchors. Their recorded assistant entry
+ * identifies the turn under today's display rules, but both original anchor and
+ * assistant must still belong to this branch (including a fork's copied entries).
+ * Records without an assistant keep their recorded anchor; no snapshot is inferred.
+ */
+function recordTurnAnchor(record: FileChangeRecord, files: FileChangeSessionFile[], entryTurns: Map<string, string>): string | null {
+  const anchor = anchoredRecord(record, files);
+  if (!anchor || !entryTurns.has(anchor)) return null;
+  return record.assistantEntryId ? entryTurns.get(record.assistantEntryId) ?? null : anchor;
+}
+
+function turnMap(turns: Turn[]): Map<string, string> {
+  return new Map(turns.flatMap((turn) => turn.entries.map((entry) => [entry.id, turn.anchorEntryId] as const)));
 }
 
 function recordFlags(record: FileChangeRecord, files: FileChangeSessionFile[]): string[] {
@@ -208,14 +224,13 @@ function snapshotsPresent(hashes: Set<string>, source: SessionChangeSource): boo
 function computeSessionChanges(source: SessionChangeSource): SessionChangeList {
   const branch = resolveBranch(source.entries, source.leafId);
   const turns = splitIntoTurns(branch.entries);
-  const branchIds = new Set(turns.flatMap((turn) => turn.entries.map((entry) => entry.id)));
+  const entryTurns = turnMap(turns);
   const files = source.records.map((item) => item.file).filter((file): file is FileChangeSessionFile => Boolean(file));
   const captured = new Map<string, FileChangeRecord[]>();
   for (const file of files) {
     for (const record of file.records) {
-      const anchor = anchoredRecord(record, files);
-      if (!anchor || !branchIds.has(anchor)) continue;
-      if (record.assistantEntryId && !branchIds.has(record.assistantEntryId)) continue;
+      const anchor = recordTurnAnchor(record, files, entryTurns);
+      if (!anchor) continue;
       const list = captured.get(anchor) ?? [];
       list.push(record);
       captured.set(anchor, list);
@@ -266,12 +281,11 @@ export function turnChangeDetail(source: SessionChangeSource, anchorEntryId: str
   const turns = splitIntoTurns(resolveBranch(source.entries, source.leafId).entries);
   const turn = turns.find((item) => item.anchorEntryId === anchorEntryId);
   if (!turn) return null;
-  const branchIds = new Set(turns.flatMap((item) => item.entries.map((entry) => entry.id)));
+  const entryTurns = turnMap(turns);
   const files = source.records.map((item) => item.file).filter((file): file is FileChangeSessionFile => Boolean(file));
   const records = files.flatMap((file) => file.records)
     .filter((record) => {
-      const anchor = anchoredRecord(record, files);
-      return anchor === anchorEntryId && (!record.assistantEntryId || branchIds.has(record.assistantEntryId));
+      return recordTurnAnchor(record, files, entryTurns) === anchorEntryId;
     });
   const group = groupRecordsByPath(records).get(targetPath);
   if (group && group.length > 0) {

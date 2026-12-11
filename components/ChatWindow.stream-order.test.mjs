@@ -7,6 +7,7 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url);
 const display = await jiti.import("../lib/message-display.ts");
 const { buildSessionContext } = await jiti.import("../lib/session-reader.ts");
+const { listSessionChanges, turnChangeDetail } = await jiti.import("../lib/file-changes/turn-changes.ts");
 const source = await readFile(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
 // Execute the component's ACTUAL rendering loop, not a copy of its ordering
 // algorithm. Leaf components are inert descriptors so no browser, model or
@@ -21,6 +22,7 @@ const stepHelpers = source.indexOf("const pushToolSteps = ");
 assert.ok(stepHelpers >= 0 && stepHelpers < loopStart, "tool-step helpers must precede the loop");
 const loop = source.slice(stepHelpers, loopEnd);
 const toolSteps = await jiti.import("../lib/tool-step-groups.ts");
+const turnImages = await jiti.import("../lib/turn-result-images.ts");
 assert.ok(loop.includes("idx = endIdx"));
 const compiled = ts.transpile(helpers + loop + "\nreturn rendered;", {
   target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React,
@@ -119,6 +121,27 @@ for (const running of [true, false]) {
   }
 }
 
+test("a shell-only custom-message turn opens the captured detail named by its rendered card", () => {
+  const messages = [user, { ...text("old answer"), stopReason: "stop" },
+    { role: "custom", customType: "watcher", display: true, content: "remove stale output" },
+    { role: "assistant", content: [{ type: "toolCall", toolCallId: "delete", toolName: "bash", input: { command: "rm gone.txt" } }] }];
+  const entries = messages.map((message, i) => ({ id: `entry-${i}`, parentId: i ? `entry-${i - 1}` : null, type: "message", message }));
+  const path = "/sandbox/gone.txt", hash = "a".repeat(64);
+  const source = { sessionId: "shell-wake", entries, leafId: "entry-3", cwd: "/sandbox",
+    records: [{ sessionId: "shell-wake", file: { updatedAt: 1, runs: {}, records: [{ v: 1, id: "capture", sessionId: "shell-wake", runId: "r", path,
+      anchorEntryId: "entry-0", assistantEntryId: "entry-3", toolCallId: "delete", toolName: "bash", kind: "detected", time: 1,
+      before: { state: "captured", hash }, after: { state: "absent" } }] } }], readText: () => "old output\n" };
+  const list = listSessionChanges(source);
+  const cards = flatten(render(messages, { turnChangesByAnchor: new Map(list.turns.map((turn) => [turn.anchorEntryId, turn])) }))
+    .filter((node) => node.options?.changesOnly);
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].options.turnAnchorEntryId, "entry-2");
+  assert.equal(cards[0].options.turnChanges[0].status, "deleted");
+  const detail = turnChangeDetail(source, cards[0].options.turnAnchorEntryId, path);
+  assert.equal(detail.status, "deleted");
+  assert.equal(detail.before.contents, "old output\n");
+});
+
 test("a live turn with no changes does not invent a card", () => {
   assert.equal(flatten(render([user, tool("read"), result("read")])).filter((node) => node.options?.changesOnly).length, 0);
 });
@@ -136,6 +159,27 @@ test("flat live steps and the stream share an external image gallery", () => {
   assert.ok(tree.indexOf(gallery) > tree.indexOf(contexts[0]), "gallery follows completed steps");
   assert.ok(tree.indexOf(gallery) < tree.indexOf(contexts.at(-1)), "stream remains last");
 });
+
+for (const openTail of [true, false]) {
+  test(`a generated-image anchor keeps its unique gallery outlet (openTail=${openTail})`, () => {
+    const image = { role: "custom", customType: "model-image", display: true, content: "generated", details: { data: "QUJD", mimeType: "image/png" } };
+    const messages = [user, { ...text("done"), stopReason: "stop" }, image, notice("hidden-wake")];
+    if (!openTail) messages.push(text("next answer"));
+    const collected = [];
+    render(messages, {
+      agentRunning: openTail,
+      streamState: { isStreaming: openTail, streamingMessage: openTail ? live : null },
+      customGeneratedImage: turnImages.customGeneratedImage,
+      collectTurnResultImages: (...args) => {
+        const images = turnImages.collectTurnResultImages(...args);
+        collected.push(...images);
+        return images;
+      },
+    });
+    assert.equal(collected.length, 1, "the anchor's image is neither lost nor duplicated between adjacent galleries");
+    assert.equal(collected[0].image.source.data, "QUJD");
+  });
+}
 
 for (const customType of ["subagent-notify", "subagent-notification", "pi-web:subagent-notification"]) {
   test(`whole-turn pagination stops at ${customType}, including display:false`, () => {
