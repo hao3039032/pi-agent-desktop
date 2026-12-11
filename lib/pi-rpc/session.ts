@@ -420,14 +420,17 @@ export class RpcAgentSession {
     await this.client.command("abort", {}, 30_000);
   }
 
-  clearQueue(): { steering: string[]; followUp: string[] } {
-    const snapshot: QueuesSnapshot = {
-      steering: [...this.state.steeringQueue],
-      followUp: [...this.state.followUpQueue],
-    };
-    // fire-and-forget; the queue events confirm the clear asynchronously
-    void this.client.command("clear_queue", {}, 30_000).catch(() => {});
-    return snapshot;
+  async clearQueue(): Promise<QueuesSnapshot> {
+    // Only the child knows what was queued at the instant of the clear. Its stdout queue
+    // events can lag behind that boundary; the host mirror is never a recall receipt.
+    const cleared = await this.client.command<QueuesSnapshot>("clear_queue", {}, 30_000);
+    if (!cleared || !Array.isArray(cleared.steering) || !Array.isArray(cleared.followUp)
+      || !cleared.steering.every((text) => typeof text === "string")
+      || !cleared.followUp.every((text) => typeof text === "string")) {
+      throw new Error("pi RPC clear_queue returned an invalid queue receipt");
+    }
+    // Queue events own the mirrored state; writing it here could erase a newer queued message.
+    return cleared;
   }
 
   async setModel(model: ModelLike): Promise<void> {

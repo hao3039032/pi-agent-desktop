@@ -56,7 +56,7 @@ export async function GET(
         wholeTurns,
         sessionId: id,
       });
-      return NextResponse.json({ context, tail, before: null });
+      return NextResponse.json({ context, tail, before: null, leafId: snapshot.leafId });
     }
 
     const sm = liveRpc?.inner.sessionManager ?? openSessionManager(filePath!);

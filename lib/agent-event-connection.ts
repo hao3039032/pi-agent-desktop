@@ -1,4 +1,4 @@
-import type { AgentEventLike } from "./agent-event-wire";
+import { isDroppableEvent, type AgentEventLike } from "./agent-event-wire";
 import type { DebugEventConnectionSnapshot, DebugStreamCloseReason } from "./debug-types";
 
 export interface AgentEventSourceLike {
@@ -41,6 +41,8 @@ type Connection = {
   events: number;
   /** The server's event log and the last numbered event this stream delivered. */
   eventLog: { epoch: string; seq: number } | null;
+  /** A full/replay snapshot is not a consumed checkpoint until its trailing marker arrives. */
+  snapshotEpoch: string | null;
 };
 
 type FailReason = NonNullable<DebugEventConnectionSnapshot["lastError"]>["reason"];
@@ -211,6 +213,7 @@ export class AgentEventConnection {
       events: 0,
       // Until `connected` names the server's log, a drop resumes from where the last stream was.
       eventLog: resumeFrom ? { epoch: resumeFrom.epoch, seq: resumeFrom.seq } : null,
+      snapshotEpoch: null,
     };
     this.current = connection;
 
@@ -234,13 +237,26 @@ export class AgentEventConnection {
         connection.lastHeartbeatAt = connection.lastSeenAt;
         return;
       }
-      if (typeof event.seq === "number" && connection.eventLog) {
-        connection.eventLog.seq = Math.max(connection.eventLog.seq, event.seq);
+      if (event.type === "snapshot_complete") {
+        if (event.epoch === connection.snapshotEpoch && typeof event.epoch === "string"
+          && typeof event.seq === "number" && Number.isSafeInteger(event.seq) && event.seq >= 0) {
+          connection.eventLog = { epoch: event.epoch, seq: Math.max(connection.eventLog?.seq ?? 0, event.seq) };
+          connection.snapshotEpoch = null;
+        }
+        return;
       }
       if (event.type === "connected") {
-        connection.eventLog = typeof event.epoch === "string" && typeof event.seq === "number"
-          ? { epoch: event.epoch, seq: event.seq }
-          : null;
+        const hasLog = typeof event.epoch === "string" && typeof event.seq === "number";
+        if (hasLog && event.snapshotPending === true) {
+          connection.snapshotEpoch = event.epoch as string;
+          // On resume keep the consumed prefix, not the server's high-water mark. A new/full
+          // snapshot has no safe cursor until every held request and partial result arrived.
+          if (event.resumed !== true || connection.eventLog?.epoch !== event.epoch) connection.eventLog = null;
+        } else {
+          // A server predating snapshot checkpoints; keep its wire contract on hot reload.
+          connection.snapshotEpoch = null;
+          connection.eventLog = hasLog ? { epoch: event.epoch as string, seq: event.seq as number } : null;
+        }
         connection.connectedAt ??= connection.lastSeenAt;
         attempt.ready = true;
         attempt.succeed();
@@ -260,8 +276,15 @@ export class AgentEventConnection {
         this.fail(connection, new AgentEventConnectionError("startup_error", message), "startup_error");
         return;
       }
+      // Replay can overlap a consumed prefix. Progress updates may be coalesced out of order,
+      // so they still reach the view even if a durable event with a larger number arrived.
+      if (event.type !== "connected" && typeof event.seq === "number" && connection.eventLog
+        && event.seq <= connection.eventLog.seq && !isDroppableEvent(event)) return;
       connection.events += 1;
       this.options.onEvent(event);
+      if (event.type !== "connected" && typeof event.seq === "number" && connection.eventLog) {
+        connection.eventLog.seq = Math.max(connection.eventLog.seq, event.seq);
+      }
     };
     source.onerror = () => {
       this.fail(connection, new AgentEventConnectionError("closed"), "error");

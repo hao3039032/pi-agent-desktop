@@ -16,7 +16,7 @@ export interface AgentEventStreamSession {
   /** What is under way (AgentSessionWrapper.runState()); `connected` carries it whole. */
   runState?(): AgentRunStateFields;
   isExtensionShutdownRequested?(): boolean;
-  onEvent(listener: (event: AgentEventLike, seq?: number) => void, options?: { replayHeld?: boolean }): () => void;
+  onEvent(listener: (event: AgentEventLike, seq?: number) => void, options?: { replayHeld?: boolean; replayActiveTools?: boolean }): () => void;
   /** The session's event log (lib/agent-event-log.ts); a session without one is never resumed. */
   readonly eventEpoch?: string;
   readonly lastEventSeq?: number;
@@ -317,7 +317,7 @@ export function createAgentEventStream(
             forwardEvent(event, snapshot, seq);
           };
 
-          const stopListening = session.onEvent(handleEvent, replay ? { replayHeld: false } : undefined);
+          const stopListening = session.onEvent(handleEvent, replay ? { replayHeld: false, replayActiveTools: true } : undefined);
           if (closed) {
             stopListening();
             return;
@@ -331,7 +331,7 @@ export function createAgentEventStream(
 
           const snapshot = session.streamingMessage;
           const eventLog = session.eventEpoch !== undefined
-            ? { epoch: session.eventEpoch, seq: session.lastEventSeq ?? 0 }
+            ? { epoch: session.eventEpoch, seq: session.lastEventSeq ?? 0, snapshotPending: true }
             : {};
           if (replay) {
             // Resumed: the page keeps what it has and hears what it missed, in order, then the
@@ -367,9 +367,22 @@ export function createAgentEventStream(
             });
             info.connectedAt = Date.now();
           }
-          for (const { event, seq } of bufferedEvents) forwardEvent(event, snapshot, seq);
+          for (const { event, seq } of bufferedEvents) {
+            // A held tool's latest progress repairs updates deliberately absent from the log.
+            // It is part of this snapshot, not a droppable/coalesced live delta, and must arrive
+            // before snapshot_complete. Replay held tools only, never re-queue held dialogs.
+            if (seq === undefined && event.type === "tool_execution_update") {
+              const clientEvent = toClientAgentEvent(event);
+              if (clientEvent) encode(clientEvent);
+            } else {
+              forwardEvent(event, snapshot, seq);
+            }
+          }
           if (snapshot !== undefined && snapshot !== null) {
             forwardEvent({ type: "message_start", message: snapshot }, undefined);
+          }
+          if (eventLog.epoch !== undefined) {
+            encode({ type: "snapshot_complete", epoch: eventLog.epoch, seq: eventLog.seq });
           }
           snapshotPublished = true;
         } catch (error) {

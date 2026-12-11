@@ -286,7 +286,7 @@ export interface AgentSessionLike {
   readonly pendingMessageCount: number;
   getSteeringMessages(): readonly string[];
   getFollowUpMessages(): readonly string[];
-  clearQueue(): { steering: string[]; followUp: string[] };
+  clearQueue(): { steering: string[]; followUp: string[] } | Promise<{ steering: string[]; followUp: string[] }>;
   getAllTools(): ToolInfo[];
   getActiveToolNames(): string[];
   /** Engines apply the set asynchronously (the CLI child answers a bridge request); in-process engines return void. */

@@ -578,6 +578,10 @@ export class AgentSessionWrapper {
   private pendingPromptPreview: { text: string; timestamp: number } | null = null;
   // Prompts waiting for the running compaction to finish (ParkedPrompt above).
   private parkedDuringCompaction: ParkedPrompt[] = [];
+  // Stop must not deliver parked prompts while it awaits the CLI's clear/abort replies.
+  private parkedQueuePausedForStop = false;
+  // A successful clear followed by a failed abort still owes these texts to the composer.
+  private pendingQueueRecall: RecalledPrompts = { steering: [], followUp: [] };
   private activeMutatingCommands = 0;
   private sessionReplacement: "fork" | "clone" | null = null;
   private agentRunNeedsCompletion = false;
@@ -1260,8 +1264,8 @@ export class AgentSessionWrapper {
   private mergedQueuedMessages(): { steering: string[]; followUp: string[] } {
     const parked = this.parkedQueueMessages(this.parkedDuringCompaction);
     return {
-      steering: [...this.inner.getSteeringMessages(), ...parked.steering],
-      followUp: [...this.inner.getFollowUpMessages(), ...parked.followUp],
+      steering: [...this.pendingQueueRecall.steering, ...this.inner.getSteeringMessages(), ...parked.steering],
+      followUp: [...this.pendingQueueRecall.followUp, ...this.inner.getFollowUpMessages(), ...parked.followUp],
     };
   }
 
@@ -1301,6 +1305,7 @@ export class AgentSessionWrapper {
    * until its delivery holds admission, so Recall and Stop still take it back.
    */
   private flushParkedPrompts(): void {
+    if (this.parkedQueuePausedForStop) return;
     for (const entry of this.parkedDuringCompaction) {
       if (entry.delivering) continue;
       entry.delivering = true;
@@ -1312,8 +1317,8 @@ export class AgentSessionWrapper {
     const releaseAdmission = await this.acquirePromptAdmission();
     entry.delivering = false;
     const index = this.parkedDuringCompaction.indexOf(entry);
-    if (index === -1) {
-      // Recalled (Recall, Stop) while it waited.
+    if (index === -1 || this.parkedQueuePausedForStop) {
+      // Recalled or paused by Stop while it waited.
       releaseAdmission();
       return;
     }
@@ -1796,16 +1801,20 @@ export class AgentSessionWrapper {
 
   /**
    * `replayHeld: false` is for a stream that resumes from the event log (eventsSince()): the page
-   * already has the dialogs, running tools and startup notices, so they are not told again.
+   * already has the dialogs and startup notices, so they are not told again. A resumed stream
+   * still requests active tool snapshots: their progress updates are not kept in the log.
    */
-  onEvent(listener: EventListener, options: { replayHeld?: boolean } = {}): () => void {
+  onEvent(listener: EventListener, options: { replayHeld?: boolean; replayActiveTools?: boolean } = {}): () => void {
     if (this.extensionShutdownComplete) {
       listener({ type: "session_ended", sessionId: this.sessionId });
       return () => {};
     }
     this.listeners.add(listener);
     this.lastUsedAt = Date.now();
-    if (options.replayHeld === false) return this.listenerRemover(listener);
+    if (options.replayHeld === false) {
+      if (options.replayActiveTools) for (const event of this.activeToolEvents.values()) listener(event);
+      return this.listenerRemover(listener);
+    }
     for (const event of this.pendingUiRequests.values()) listener(event);
     for (const event of this.activeToolEvents.values()) listener(event);
     for (const event of this.startupNotices ?? []) listener(event);
@@ -2154,6 +2163,7 @@ export class AgentSessionWrapper {
 
       case "abort": {
         this.stopRequested = true;
+        this.parkedQueuePausedForStop = true;
         this.composerQueue.pause();
         this.forceShutdownOnIdle = true;
         // Arm the forced cleanup now: the reset above ran before this flag,
@@ -2172,13 +2182,19 @@ export class AgentSessionWrapper {
         // take at its next turn boundary was still sent, and the rest went out with the
         // next prompt. Prompts parked behind a compaction come back too: Stop ends the
         // compaction, whose end would send them.
-        const cleared = this.inner.clearQueue();
-        const recalled = this.recallParkedPrompts();
+        const cleared = await this.inner.clearQueue();
+        this.pendingQueueRecall.steering.push(...cleared.steering);
+        this.pendingQueueRecall.followUp.push(...cleared.followUp);
+        if (cleared.steering.length || cleared.followUp.length) this.emitQueueUpdate();
         try {
           await this.withFinalIdleReset(() => this.inner.abort());
-          const steering = [...cleared.steering, ...recalled.steering];
-          const followUp = [...cleared.followUp, ...recalled.followUp];
+          const recalled = this.recallParkedPrompts();
+          const steering = [...this.pendingQueueRecall.steering, ...recalled.steering];
+          const followUp = [...this.pendingQueueRecall.followUp, ...recalled.followUp];
+          this.pendingQueueRecall = { steering: [], followUp: [] };
+          this.parkedQueuePausedForStop = false;
           if (!steering.length && !followUp.length) return null;
+          this.emitQueueUpdate();
           return { steering, followUp, ...(recalled.images ? { images: recalled.images } : {}) };
         } finally {
           if (!this.isRunning()) this.forceShutdownOnIdle = false;
@@ -2412,12 +2428,15 @@ export class AgentSessionWrapper {
         // Full clear only: pi has no single-item dequeue, and clear+requeue
         // races against the agent loop pulling messages mid-flight. Prompts
         // parked during compaction come back too, as the TUI's clearAllQueues().
-        const cleared = this.inner.clearQueue();
-        if (this.parkedDuringCompaction.length === 0) return cleared;
+        const cleared = await this.inner.clearQueue();
+        const pending = this.pendingQueueRecall;
+        this.pendingQueueRecall = { steering: [], followUp: [] };
         const recalled = this.recallParkedPrompts();
+        this.parkedQueuePausedForStop = false;
+        this.emitQueueUpdate();
         return {
-          steering: [...cleared.steering, ...recalled.steering],
-          followUp: [...cleared.followUp, ...recalled.followUp],
+          steering: [...pending.steering, ...cleared.steering, ...recalled.steering],
+          followUp: [...pending.followUp, ...cleared.followUp, ...recalled.followUp],
           ...(recalled.images ? { images: recalled.images } : {}),
         };
       }
