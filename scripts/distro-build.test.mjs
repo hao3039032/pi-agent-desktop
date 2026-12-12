@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { scanPayload } from "./packaged-payload.mjs";
+import { mediaArtifacts, stageMediaTools } from "./distro-ffmpeg.mjs";
 import {
   distroResources,
   distroVersion,
@@ -16,7 +18,7 @@ import {
   updateProxyConfig,
 } from "./distro-build-config.mjs";
 import { compareVersions } from "./release-components.mjs";
-import { seedInstallArgs, seedInstallEnv, seedPackageGroups, seedRelativePath } from "./distro-seed.mjs";
+import { seedInstallArgs, seedInstallEnv, seedPackageGroups, seedRelativePath, stageReadExt } from "./distro-seed.mjs";
 
 const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -92,16 +94,69 @@ test("runtime dependencies are installed without joining the Pi package manifest
 // (verified against pi 1.5.0: the unpinned spec installs, the pinned one is
 // skipped, `pi install <pinned spec>` installs). The seed must therefore run
 // one `pi install` per listed source, the pinned package included.
-test("every distro source is installed per package, so the pinned plan template is not skipped", async () => {
+test("every public distro source is installed per package, so the pinned plan template is not skipped", async () => {
   const distro = JSON.parse(await readFile(join(rootDir, "distro", "distro.json"), "utf8"));
   const pinned = distro.packages.find((source) => /^npm:@codella\/pi-prompt-plan@\d/.test(source));
   assert.ok(pinned, "the plan template must stay version-pinned in distro.json");
   const groups = seedPackageGroups(distro);
   const runs = seedInstallArgs(groups, "/node");
-  assert.deepEqual(runs, groups.all.map((source) => ["/node", "install", source]));
+  const readExt = "git:github.com/hao3039032/read_ext";
+  assert.ok(groups.packages.includes(readExt));
+  assert.match(distro.readExtCommit, /^[a-f0-9]{40}$/);
+  const publicGroups = seedPackageGroups(distro, { publicOnly: true });
+  assert.deepEqual(publicGroups.all, groups.all.filter((source) => source !== readExt));
+  assert.deepEqual(runs, publicGroups.all.map((source) => ["/node", "install", source]));
   assert.ok(runs.some((args) => args.join(" ") === `/node install ${pinned}`), "the pinned spec gets its own install");
   assert.ok(!runs.some((args) => args.includes("update")), "no update pass that would skip the pinned spec");
   assert.ok(!runs.some((args) => args.includes("--local")), "installs stay personal-scope (agent dir), never project settings");
+});
+
+test("read_ext ships an independently pinned FFmpeg pair for the target, not the build host", () => {
+  const hashes = new Set();
+  for (const [triple, suffix] of [
+    ["x86_64-apple-darwin", "osx-x64"], ["aarch64-apple-darwin", "osx-arm64"],
+    ["x86_64-pc-windows-msvc", "win-x64.exe"], ["x86_64-unknown-linux-gnu", "linux-x64"],
+  ]) {
+    const pair = mediaArtifacts(triple);
+    assert.equal(pair.length, 2);
+    for (const [index, tool] of ["ffmpeg", "ffprobe"].entries()) {
+      const { name, url, sha256 } = pair[index];
+      assert.equal(name, tool + (suffix.endsWith(".exe") ? ".exe" : ""));
+      assert.ok(url.endsWith("/" + tool + "-" + suffix));
+      assert.match(sha256, /^[a-f0-9]{64}$/);
+      hashes.add(sha256);
+    }
+  }
+  assert.equal(hashes.size, 8);
+  assert.throws(() => mediaArtifacts("unrecognized"), /Unsupported FFmpeg target/);
+});
+
+test("read_ext packaging rejects corrupt downloads before writing or running them", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "media-stage-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await assert.rejects(stageMediaTools(root, "x86_64-apple-darwin", async () => new Response("corrupt")), /SHA-256 mismatch/);
+  assert.deepEqual(await readdir(root), []);
+});
+
+test("private read_ext staging exports only pinned runtime files, not the dirty checkout or credentials", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "read-ext-stage-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const checkout = join(root, "private");
+  await mkdir(join(checkout, "src"), { recursive: true });
+  const git = (...args) => execFileSync("git", args, { cwd: checkout, encoding: "utf8" }).trim();
+  git("init", "--quiet");
+  await writeFile(join(checkout, "package.json"), JSON.stringify({ name: "read_ext", pi: { extensions: ["./src/index.ts"] } }));
+  await writeFile(join(checkout, "src/index.ts"), "pinned");
+  await writeFile(join(checkout, "internal.txt"), "not distributed");
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--no-gpg-sign", "-qm", "fixture");
+  const sha = git("rev-parse", "HEAD");
+  await writeFile(join(checkout, "src/index.ts"), "dirty");
+  assert.throws(() => stageReadExt(root, "main", checkout), /readExtCommit/);
+  stageReadExt(root, sha, checkout);
+  const target = join(root, "git/github.com/hao3039032/read_ext");
+  assert.deepEqual((await readdir(target)).sort(), ["package.json", "src"]);
+  assert.equal(await readFile(join(target, "src/index.ts"), "utf8"), "pinned");
 });
 
 // The installs run from the repo root (cwd of scripts/distro-seed.mjs), so

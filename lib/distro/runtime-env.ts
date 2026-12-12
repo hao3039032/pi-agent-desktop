@@ -96,6 +96,14 @@ export function hasSystemGitBash(): boolean {
 export function configureDistroPath(resourcesDir: string, platform = process.platform): void {
   const entries = pathEntries();
 
+  // read_ext requires a matching pair with fd: and libopus. Prefer the
+  // verified pair over an older system build; explicit plugin paths still win.
+  const mediaDir = join(resourcesDir, "pi-seed", "ffmpeg");
+  const ext = platform === "win32" ? ".exe" : "";
+  if (!entries.includes(mediaDir) && ["ffmpeg", "ffprobe"].every((tool) => existsSync(join(mediaDir, tool + ext)))) {
+    entries.unshift(mediaDir);
+  }
+
   // macOS search: `rg` serves pi's grep tool; it is not part of any bundled
   // npm package, so the release stages the target-architecture binary
   // separately (scripts/distro-ripgrep.mjs).

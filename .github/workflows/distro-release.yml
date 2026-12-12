@@ -221,8 +221,16 @@ jobs:
         env:
           PI_DESKTOP_REQUIRE_PI: "1"
 
+      - name: Fetch the pinned private read_ext package
+        uses: ./.github/actions/read-ext
+        with:
+          deploy-key: ${{ secrets.READ_EXT_DEPLOY_KEY }}
+
       - name: Pre-install distro pi packages
         run: npm run distro:seed
+        env:
+          PI_READ_EXT_DIR: node_modules/.read-ext
+          PI_DESKTOP_TARGET_TRIPLE: ${{ matrix.target }}
 
       - name: Test the seeded permission stack
         # Takes seconds. A leaked handle used to hold this step to the job's
@@ -275,6 +283,8 @@ jobs:
             - Windows: download `*_x64-setup.exe` and run it.
             - macOS (Apple Silicon and Intel): open the `.dmg`, drag the app to Applications. First launch: System Settings → Privacy & Security → "Open Anyway".
             - Linux: temporarily unavailable — AppImage bundling is fixed (sharp's musl libvips was the real cause), but the packaged app needs smoke tests on real Linux desktops before shipping again.
+
+            Bundles [FFmpeg and FFprobe 8.1.2](https://github.com/shaka-project/static-ffmpeg-binaries/releases/tag/n8.1.2-2) (GPLv3+). [Source code and build instructions](https://github.com/hao3039032/pi-agent-desktop/blob/${{ github.sha }}/distro/ffmpeg/SOURCES.txt).
 
             On first launch, enter the service address and API key. Later changes: Settings → General → Service.
           releaseDraft: true

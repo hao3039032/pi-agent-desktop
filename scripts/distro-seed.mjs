@@ -4,7 +4,7 @@
  *
  * Runs on each release runner (packages can contain platform-specific
  * binaries), after `npm ci`. pi itself does the installing — the bundled SDK's
- * CLI runs `pi install` for every listed source against a throwaway agent
+ * CLI runs `pi install` for public sources against a throwaway agent
  * dir — so the result is exactly what `pi install` would produce on the
  * user's machine. At runtime lib/distro/seed.ts points the user's
  * settings.json at these copies, so the user needs neither npm nor git.
@@ -17,12 +17,18 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { desktopTargetTriple } from "./desktop-platform.mjs";
+import { stageMediaTools } from "./distro-ffmpeg.mjs";
 import { verifyStagedSubagentTools } from "./distro-subagent-tools.mjs";
 
 const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
 const distro = JSON.parse(readFileSync(join(rootDir, "distro", "distro.json"), "utf8"));
 const seedDir = join(rootDir, "src-tauri", "resources", "pi-seed");
 const cli = join(rootDir, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "cli.js");
+
+// Keep the registration identity stable across commit bumps (including user
+// uninstalls). Only the seed hash, not settings.packages, depends on the pin.
+const readExt = "git:github.com/hao3039032/read_ext";
 
 /** Relative (posix) location pi installs a package source at, inside the agent dir. */
 export function seedRelativePath(source) {
@@ -37,27 +43,28 @@ export function seedRelativePath(source) {
 }
 
 /** Install both groups, but only Pi resource packages may reach user settings. */
-export function seedPackageGroups(config) {
-  const packages = config.packages;
+export function seedPackageGroups(config, { publicOnly = false } = {}) {
+  const packages = publicOnly ? config.packages.filter((source) => source !== readExt) : config.packages;
   const runtimePackages = config.runtimePackages ?? [];
   const all = [...packages, ...runtimePackages];
   const paths = all.map(seedRelativePath);
   if (new Set(paths).size !== paths.length) {
     throw new Error("Distro package groups must not contain duplicate install paths");
   }
-  return { packages, runtimePackages, all };
+  const publicSources = all.filter((source) => source !== readExt);
+  return { packages, runtimePackages, all, publicSources };
 }
 
 /**
  * The pi CLI invocations that install every distro package into a throwaway
- * agent dir — one `pi install` per source, never one `update --extensions`
+ * agent dir — one `pi install` per public source, never one `update --extensions`
  * pass: pi's updater (1.5.0) never installs a version-pinned npm spec it
  * considers current, so a fresh staging with a bare `update` silently ships
  * without the distro's pinned package (npm:@codella/pi-prompt-plan@x.y.z).
  * Kept pure for scripts/distro-build.test.mjs.
  */
 export function seedInstallArgs(groups, cliPath) {
-  return groups.all.map((source) => [cliPath, "install", source]);
+  return groups.publicSources.map((source) => [cliPath, "install", source]);
 }
 
 /**
@@ -76,6 +83,26 @@ function run(command, args, env) {
   const result = spawnSync(command, args, { stdio: "inherit", env, cwd: rootDir });
   if (result.status !== 0) {
     throw new Error(`${command} ${args.join(" ")} failed (${result.error?.message ?? `exit ${result.status}`})`);
+  }
+}
+
+/** The private, peer-only package needs no install scripts. Export just its
+ * runtime tree from the pinned Git object, never a working copy or .git.
+ * Actions passes a shallow checkout; local builds use normal Git credentials. */
+export function stageReadExt(staging, commit, checkout) {
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error("Invalid distro.readExtCommit");
+  if (!checkout) {
+    checkout = join(staging, ".read-ext");
+    run("git", ["init", "--quiet", checkout]);
+    run("git", ["-C", checkout, "fetch", "--depth=1", "https://github.com/hao3039032/read_ext.git", commit]);
+  }
+  const target = join(staging, seedRelativePath(readExt));
+  mkdirSync(target, { recursive: true });
+  run("git", ["-C", checkout, `--work-tree=${target}`, "restore", `--source=${commit}`, "--worktree", "--", "package.json", "src"]);
+  const pkg = JSON.parse(readFileSync(join(target, "package.json"), "utf8"));
+  if (pkg.name !== "read_ext" || !pkg.pi?.extensions?.includes("./src/index.ts") ||
+      !existsSync(join(target, "src", "index.ts")) || Object.keys(pkg.dependencies ?? {}).length) {
+    throw new Error("Review the pinned read_ext package layout and runtime dependencies before bundling");
   }
 }
 
@@ -106,16 +133,20 @@ function writeNpmShims(binDir) {
   );
 }
 
-function main() {
+async function main() {
   if (!existsSync(cli)) throw new Error(`pi CLI not found at ${cli}; run npm ci first`);
 
   const staging = mkdtempSync(join(tmpdir(), "pi-seed-"));
   try {
-    const groups = seedPackageGroups(distro);
-    // This throwaway config is for installation only; no session loads it.
-    writeFileSync(join(staging, "settings.json"), JSON.stringify({ packages: groups.all }, null, 2));
-    for (const args of seedInstallArgs(groups, cli)) {
-      run(process.execPath, args, seedInstallEnv(staging));
+    const groups = seedPackageGroups(distro, { publicOnly: process.argv.includes("--public-only") });
+    // Never ask the public installers to resolve a private repository.
+    writeFileSync(join(staging, "settings.json"), JSON.stringify({ packages: groups.publicSources }, null, 2));
+    for (const args of seedInstallArgs(groups, cli)) run(process.execPath, args, seedInstallEnv(staging));
+    let mediaTools;
+    if (groups.packages.includes(readExt)) {
+      stageReadExt(staging, distro.readExtCommit, process.env.PI_READ_EXT_DIR);
+      const triple = process.env.PI_DESKTOP_TARGET_TRIPLE ?? desktopTargetTriple();
+      mediaTools = await stageMediaTools(join(staging, "ffmpeg"), triple);
     }
 
     rmSync(seedDir, { recursive: true, force: true });
@@ -129,7 +160,7 @@ function main() {
       return { source, path, version: JSON.parse(readFileSync(pkgJson, "utf8")).version };
     });
 
-    for (const top of ["npm", "git"]) {
+    for (const top of ["npm", "git", "ffmpeg"]) {
       const from = join(staging, top);
       if (existsSync(from)) cpSync(from, join(seedDir, top), { recursive: true, verbatimSymlinks: true });
     }
@@ -192,12 +223,12 @@ function main() {
     const packages = installedPackages.filter((pkg) => groups.packages.includes(pkg.source));
     const runtimePackages = installedPackages.filter((pkg) => groups.runtimePackages.includes(pkg.source));
     const seedVersion = createHash("sha256")
-      .update(JSON.stringify({ distro, packages, runtimePackages }))
+      .update(JSON.stringify({ distro, packages, runtimePackages, mediaTools }))
       .digest("hex")
       .slice(0, 16);
     writeFileSync(
       join(seedDir, "manifest.json"),
-      `${JSON.stringify({ distro: distro.id, revision: distro.revision, seedVersion, packages, runtimePackages }, null, 2)}\n`,
+      `${JSON.stringify({ distro: distro.id, revision: distro.revision, seedVersion, packages, runtimePackages, mediaTools }, null, 2)}\n`,
     );
 
     // NSIS cannot package paths over MAX_PATH. Budget for a long per-user
@@ -222,4 +253,4 @@ function main() {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) await main();

@@ -4,7 +4,7 @@
 
 ## 用户得到什么
 
-- 8 个扩展包（pi-subagents、pi-web-access、pi-model-images、pi-omp-advisor、@codella/pi-prompt-plan、@gotgenes/pi-permission-system、@erichll/pi-auto-review、pi-permission-yolo-toggle）已预装，首次启动自动接入；Plan 工作流是纯提示词模板（`/plan [任务]`，包固定在 `0.2.2`），不是只读门禁也不是沙箱（详见下文「Plan 工作流」）；macOS 的目标架构 `ripgrep` 随包携带（服务 Pi 的 grep 搜索，无需 Homebrew），Linux 的搜索用系统的 `ripgrep`；旧沙箱插件（bubblewrap/socat）已随 Plan 扩展一起退位，仅当用户自己保留/重装旧沙箱类插件时才需自行满足那类依赖；子代理默认运行时限 60 分钟（pi-subagents 内置 30 分钟，通过 `extensions/subagent/config.json` 的 `timeoutMs: 3600000` 覆盖，并在截止前 5 分钟启用收尾检查点）；Code mode 默认常开（一次性种入 `+codemode` 到全局 `defaultTools`，仅当用户没有自己的选择；分类器/图像模型只能从 codemode 脚本调到）；MCP 不再走 pi-mcp-adapter，改用 pi 官方内置 MCP（设置 → MCP 管理 `~/.pi/agent/mcp.json`），老安装升级时自动迁移（见下）；
+- 9 个扩展包（pi-subagents、pi-web-access、pi-model-images、read_ext、pi-omp-advisor、@codella/pi-prompt-plan、@gotgenes/pi-permission-system、@erichll/pi-auto-review、pi-permission-yolo-toggle）已预装，首次启动自动接入；Plan 工作流是纯提示词模板（`/plan [任务]`，包固定在 `0.2.2`），不是只读门禁也不是沙箱（详见下文「Plan 工作流」）；macOS 的目标架构 `ripgrep` 随包携带（服务 Pi 的 grep 搜索，无需 Homebrew），Linux 的搜索用系统的 `ripgrep`；旧沙箱插件（bubblewrap/socat）已随 Plan 扩展一起退位，仅当用户自己保留/重装旧沙箱类插件时才需自行满足那类依赖；子代理默认运行时限 60 分钟（pi-subagents 内置 30 分钟，通过 `extensions/subagent/config.json` 的 `timeoutMs: 3600000` 覆盖，并在截止前 5 分钟启用收尾检查点）；Code mode 默认常开（一次性种入 `+codemode` 到全局 `defaultTools`，仅当用户没有自己的选择；分类器/图像模型只能从 codemode 脚本调到）；MCP 不再走 pi-mcp-adapter，改用 pi 官方内置 MCP（设置 → MCP 管理 `~/.pi/agent/mcp.json`），老安装升级时自动迁移（见下）；
 - 权限系统（@gotgenes/pi-permission-system 门禁 + @erichll/pi-auto-review 模型裁判），默认配置首次种入 `extensions/pi-permission-system/config.json` + `extensions/pi-auto-review/config.json`（已存在的不动；配置在 session_start 读取，改完需重载会话）：
   - **决策链**：`authorizerChain: ["yolo-session", "pi-auto-review"]`，默认先 YOLO。YOLO 由随包的 `pi-permission-yolo-toggle`（`git:github.com/hao3039032/pi-permission-yolo-toggle`，pikujs 版本的 fork）提供：它是一个名为 `yolo-session` 的 authorizer 链路，本会话 YOLO 开着时每个 ask 直接 allow（deny 硬拒不受影响；`external_directory`/`path` 面上的 allow 被有界委托降为 defer，发行配置里这两个面本就是 allow，不会问），关着时 defer 交给下一条链路；新会话默认开，`/yolo`（TUI 里还有 Ctrl+Alt+Y）按会话切换，状态写进会话条目（`pi.appendEntry`）重启不丢，`--yolo` 启动参数可强制整次运行开启。开关的默认值在 `extensions/pi-permission-yolo-toggle/config.json`（`defaultEnabled` / `statusOn` / `statusOff`），**发行版不种入这个文件**，走扩展自己的默认（开）。若用户已经安装 pikujs 原版，种子保留原版、不追加随包 fork；后装原版时只清理 seeder 自己写入的 fork 注册，不记作用户主动删除，移除原版后仍可重新种入。原版默认关，且不会套用 fork 迁移写入的 `defaultEnabled` 配置。不再用 `yoloMode: true`：@gotgenes/pi-permission-system 45 起 auto-approve 取代了 yolo，这个键「仍接受但不再读取」（启动会警告），种入配置里已删掉，老安装由 v0.8.704 迁移改到链路上（见下）。`read/grep/find/ls/path` 直接放行；关闭 YOLO 后其余 ask 由裁判模型 `lw/deepseek-v4.1-flash`（已加入 provider 模型表，使用该模型自己的 OpenAI API 与 DeepSeek thinking 兼容配置）审核，裁判不可用/失败时直接拒绝（`failureMode: deny`，fail-closed，也是包默认）。落到人工的弹窗 `promptTimeoutMs: 120000` 后无人应答即判否——子会话的弹窗没有人看得到，不设定时会把子代理挂死。`/auto-review-approve` 可精确重试非 critical 否决，`/auto-review-break-glass` 是 critical 否决的唯一人工出口。45.x 自带的 `/permission-system:auto-approve`（`--auto-approve`）是进程内、按会话、不落盘的另一个开关，发行版不用它：它排在整条 authorizer 链之后，开着也要先付裁判模型的调用。子会话不需要单独装 toggle：权限系统仅把已注册 announcement、或携带父会话标识且确实走转发的子会话 ask 交给服务它的父会话裁决（它的文档「Loading asymmetry」：链路只在我方裁决节点上生效）；只有这些请求的 `yolo-session` 链由父会话接管，不能据此推断所有后代都被覆盖。
   - **确定性硬拒**（bash 面，全锚定通配、区分大小写）：`rm` 删 POSIX `/`、`~`、Git Bash 盘符挂载 `/c` `/c/`、任意盘根 `?:\`；`mkfs*`；`dd` 写 `/dev/*` 或 `\\.\` 物理盘；`format ?:`、`Format-Volume`、`Clear-Disk`、`Remove-Partition`、`Remove-Item … ?:\`（PowerShell 不区分大小写，各列常见、全小写、全大写三种拼法）。`shellTools` 把 `powershell` 映射进 bash 执法栈（pi 的 PowerShell 工具输入参数同为 `command`）。**未覆盖的拼法落到 ask→裁判，不是放行**：绝对路径写的家目录（`rm -rf /home/<user>`、`C:\Users\<user>`，glob 写不出用户名；裁判自己的硬拒只认 `/`、`~`、`$HOME`）、其他大小写混写。
@@ -65,6 +65,14 @@
 - **错误分类**：`auth` 只对 LW 线路的 401/403（网关拒绝该 Key）成立；下载路径的错误状态从 `Error::Network` 文本里恢复并有测试，检查失败时额外探测一次真实状态，绝不把"Key 被拒"写成"网络不可达"。`credentials` 表示本地配置/通道问题（未配置、地址不符、非字面量 Key、通道缺失）。这两类都不换源重试。
 - **设置页状态**：桌面版在切换线路以及保存 LW 服务配置（`lib/distro/service-config-events.ts` 的进程内通知）时重新执行原生检查；一次检查的请求号单调递增，迟到的旧结果不会覆盖新结果。
 
+## 音视频读取（read_ext）
+
+- LW 随包的 Astra 改为 `gpt-6.3-astra`（Responses，105 万上下文），首选模型仍为 `glm-5.4`。升级按既有模型合并规则补齐新版，不删除旧安装已保存的 `gpt-6-astra` 或修改用户的首选项。
+- 仅在缺失时创建 `~/.pi/agent/read_ext.json`，和插件安装助手一样为 `*/gpt-6.3-astra` 开启音频及本地视频抽帧。这不是白名单；其他模型沿用插件默认值。媒体会发送给当前模型服务。完整音频直接读取，视频抽帧和音频剪辑使用随包的 FFmpeg、FFprobe，无需另行安装。仍可在配置中用 `localVideo.ffmpegPath` 和 `localVideo.ffprobePath` 指定其他版本。
+- 完整种子构建按目标架构下载 [Shaka Project 的 FFmpeg 和 FFprobe n8.1.2-2](https://github.com/shaka-project/static-ffmpeg-binaries/releases/tag/n8.1.2-2)，逐文件验 SHA-256，在构建机用实际二进制验证 Opus 编码和 `fd:` 读取。两个程序与 GPLv3 许可、源码及构建说明一起安装在 `resources/pi-seed/ffmpeg/`，只对桌面服务及子进程前置 PATH，不修改系统。升级时同步更新 `scripts/distro-ffmpeg.mjs` 的固定哈希、`distro/ffmpeg/SOURCES.txt` 和发版说明。
+- 私有仓库无需公开。`distro.json` 的 `readExtCommit` 固定完整提交；更新时只改这个 SHA，保留包身份。发行包只取该提交的 `package.json` 和 `src/`，不取 Git 历史、测试或安装脚本。**公开安装包的使用者能看到这些运行时代码**，运行时不需要仓库权限。
+- 本地 `npm run distro:seed` 使用 Git 的 HTTPS 凭据，或用 `PI_READ_EXT_DIR` 指向已有的 Git 仓库（需包含指定提交，不读取未提交改动）。普通 CI 用 `npm run distro:seed -- --public-only` 测试公开包，不接触密钥；正式发布和 Mac 测试构建必须能读取私有包。
+
 ## 运行时行为细节
 
 - **扩展与随包依赖分离**：`packages` 才会写入用户的 Pi `settings.json.packages`；`runtimePackages` 只参与构建安装与版本清单（当前发行版没有这类依赖，机制保留），绝不能作为 Pi 扩展加载，两组包都保留在 `pi-seed/`，manifest 分列记录。v0.8.203/204 曾把 Sandbox Runtime 放进扩展列表，导致会话启动时 `Failed to load extension …/sandbox-runtime`、pi 退出 code 1。启动协调（`lib/distro/packages.ts`）会移除 runtime 包与**已退役包**对应的随包路径注册（支持旧安装路径、重复项、对象项、Windows 分隔符以及状态文件丢失，按精确的 `/pi-seed/<相对路径>` 识别而不是只看状态记录），不删除磁盘文件，也不碰用户自己添加的 npm/git 源或独立本地路径。`lib/distro/seed.test.mjs` 使用真实 SDK 加载器验证修复前失败、迁移后扩展正常加载；发布及 Mac 测试工作流必须先 `distro:seed` 再 `desktop:verify`，否则验证根本不包含随包扩展集。
@@ -99,10 +107,16 @@
 ## 发版流程
 
 1. 改动 distro 层（模型表、扩展包列表、PortableGit 版本等）后：把 `distro/distro.json` 的 `revision` +1。只改**种子内容**（例如 `subagentTools`）时不必为了迁移本身 +1：`seedVersion` 是对整份 `distro.json` 取的哈希，变化后已有安装在下次启动就会跑那次一次性迁移；`revision` 只在要发布一个重建版本时 +1。`revision` 按上游版本分别计数：合并上游后版本变了就重置为 1（`distro-sync.yml` 自动执行 `scripts/distro-reset-revision.mjs` 并并入 merge commit），所以 0.4.805 之后同步到 0.5.2，下一个版本是 0.5.201 而不是 0.5.206；上游版本不变时才需要手动 +1。手动 `git merge <上游tag>` 解冲突后自己跑一次 `node scripts/distro-reset-revision.mjs`（默认以 HEAD^1 为合并前基线）并把改动并入 merge commit。上游 `X.Y.0` 版本用 prerelease 后缀编码：`X.Y.0-rev.R`（如 0.6.0 → 0.6.0-rev.1），因为 `X.Y.(0×100+R)` 会撞上上游自己的 patch 号；后缀按 semver 排序，升级链依然单调（0.5.209 < 0.6.0-rev.1 < … < 0.6.0-rev.99 < 0.6.101），Tauri 更新器默认就是纯 semver 比较；
-2. 手动触发 `distro-release.yml`，或等 `distro-sync.yml` 在上游发新 release 后自动触发。正式发行的 pi CLI 下载地址按 `package.json` 中精确固定的 `@earendil-works/pi-coding-agent` 版本选取（`releases/download/v<版本>`），不使用下载脚本默认的 `latest`；归档仍按目标架构挑选，并核对同一发版的 `SHA256SUMS`。本次上游 0.9.1 + revision 2 对应 LW **0.9.102**，SDK 与随包 CLI 均指定 **1.9.1**；
+2. 手动触发 `distro-release.yml`，或等 `distro-sync.yml` 在上游发新 release 后自动触发。正式发行的 pi CLI 下载地址按 `package.json` 中精确固定的 `@earendil-works/pi-coding-agent` 版本选取（`releases/download/v<版本>`），不使用下载脚本默认的 `latest`；归档仍按目标架构挑选，并核对同一发版的 `SHA256SUMS`。本次上游 0.9.1 + revision 3 对应 LW **0.9.103**，SDK 与随包 CLI 均指定 **1.9.1**；
 3. 全部目标构建成功后 draft 自动转正；部分失败保持 draft，会在 job summary 里报警，不要手工发布。
 
-### v0.9.102 发布内容
+### v0.9.103 发布内容
+
+- LW 随包目录用 GPT-6.3 Astra 替换 GPT-6 Astra，保留用户已有模型与默认选择。
+- 预装 read_ext，提供音频读取、视频抽帧与对齐音轨。FFmpeg、FFprobe 按目标架构随包安装，无需配置系统 PATH。媒体处理与服务边界见上文「音视频读取」。
+- 包含上次未发布的 v0.9.102 改动。
+
+### v0.9.102 改动（发布任务已取消）
 
 - 文件变更列表先展示轻量元数据，不读取全部历史快照或生成完整 diff；优先补齐最新有变更轮次的行数，历史卡片进入可视区后再统计，点击文件才加载详情。
 - 统计与详情计算移入有界 worker 池，保留 CRLF/EOF 比较语义、缓存、取消及复杂度限制；详情优先，避免长会话或大文件占用服务端主线程。
@@ -147,6 +161,7 @@ gh workflow run distro-release.yml --ref main -f macos_arm64_runner=macos-15 -f 
 
 - Secrets（Settings → Secrets and variables → Actions）：
   - `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` / `TAURI_UPDATER_PUBLIC_KEY`：`npm exec tauri signer generate` 生成，公钥由 workflow 注入；
+  - `READ_EXT_DEPLOY_KEY`：单独为 `hao3039032/read_ext` 生成的 SSH 部署密钥。将公钥添加到该私有仓库的 Deploy keys（**不勾选写权限**），私钥保存为桌面仓库的此 Actions Secret。仅供 `actions/checkout` 拉取插件，关闭凭据持久化，不复用个人 SSH 密钥。
   - `DISTRO_SYNC_TOKEN`：fine-grained token（仅本仓库，Contents + Workflows 读写）。上游每次发版都改 workflow 文件，`GITHUB_TOKEN` 推不上去。缺它时 sync 会报错退出，手动发版不受影响。
 - `pi-agent-desktop-package.json` 提交的是上游版本号；distro 版本号只在 CI 检出里改写，避免合并冲突。
 

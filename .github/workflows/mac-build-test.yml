@@ -119,8 +119,16 @@ jobs:
         env:
           PI_DESKTOP_REQUIRE_PI: "1"
 
+      - name: Fetch the pinned private read_ext package
+        uses: ./.github/actions/read-ext
+        with:
+          deploy-key: ${{ secrets.READ_EXT_DEPLOY_KEY }}
+
       - name: Pre-install distro pi packages
         run: npm run distro:seed
+        env:
+          PI_READ_EXT_DIR: node_modules/.read-ext
+          PI_DESKTOP_TARGET_TRIPLE: ${{ inputs.target }}
 
       - name: Test the seeded permission stack
         # Takes seconds; a leaked handle must fail fast, not hold the job.

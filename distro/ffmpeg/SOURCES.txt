@@ -1,0 +1,19 @@
+Pi Agent LW runs FFmpeg and FFprobe as separate command-line programs.
+FFmpeg Copyright (c) 2000-2026 the FFmpeg developers.
+These unmodified binaries are distributed under GNU GPL version 3 or later.
+See COPYING.GPLv3. There is no warranty.
+
+Binary distribution and checksums:
+https://github.com/shaka-project/static-ffmpeg-binaries/releases/tag/n8.1.2-2
+Build scripts, flags and dependency versions:
+https://github.com/shaka-project/static-ffmpeg-binaries/tree/n8.1.2-2
+
+Corresponding sources (download or clone at the indicated tag or commit):
+FFmpeg n8.1.2   https://github.com/FFmpeg/FFmpeg/tree/n8.1.2
+libvpx v1.16.0  https://chromium.googlesource.com/webm/libvpx/+/v1.16.0
+SVT-AV1 v4.1.0  https://gitlab.com/AOMediaCodec/SVT-AV1/-/tree/v4.1.0
+x264 0480cb0    https://code.videolan.org/videolan/x264/-/tree/0480cb0
+x265 4.2        https://bitbucket.org/multicoreware/x265_git/src/4.2/
+LAME 3.100      https://sourceforge.net/projects/lame/files/lame/3.100/lame-3.100.tar.gz/download
+Opus v1.6.1     https://github.com/xiph/opus/tree/v1.6.1
+mbedTLS v3.4.1  https://github.com/Mbed-TLS/mbedtls/tree/v3.4.1

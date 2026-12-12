@@ -112,6 +112,13 @@ test("npm's documented PRIVATE KEY example is allowlisted and reported", async (
   }
 });
 
+test("FFmpeg paths alone never exempt an unverified executable from PEM checks", async (t) => {
+  const marker = "-----BEGIN EC PRIVATE KEY-----";
+  const root = await fixture({ "pi-seed/ffmpeg/ffprobe.exe": marker, "ffmpeg/ffmpeg": marker });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  assert.deepEqual(rulesOf(await scanPayload(root)), ["private-key ffmpeg/ffmpeg", "private-key pi-seed/ffmpeg/ffprobe.exe"]);
+});
+
 test("the PEM marker strings inside sharp's macOS libvips are allowlisted", async () => {
   const dylib = Buffer.concat([
     Buffer.from([0xcf, 0xfa, 0xed, 0xfe]),

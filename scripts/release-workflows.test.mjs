@@ -254,8 +254,14 @@ test("distro session smoke tests run after the bundled packages are installed", 
   for (const name of ["distro-release.yml", "mac-build-test.yml"]) {
     const workflow = await readFile(join(root, ".github", "workflows", name), "utf8");
     const seed = workflow.indexOf("run: npm run distro:seed");
+    const fetch = workflow.indexOf("uses: ./.github/actions/read-ext");
+    assert.ok(fetch > workflow.indexOf("run: npm run desktop:prepare") && seed > fetch);
+    assert.match(workflow.slice(fetch, seed), /secrets\.READ_EXT_DEPLOY_KEY/);
+    assert.match(workflow.slice(seed), /^run: npm run distro:seed\s+env:\s+PI_READ_EXT_DIR: node_modules\/\.read-ext/);
     const permission = workflow.indexOf("lib/distro/permission-stack.integration.test.mjs");
     const verify = workflow.indexOf("run: npm run desktop:verify");
+    const target = name === "distro-release.yml" ? "matrix.target" : "inputs.target";
+    assert.ok(workflow.slice(seed, permission).includes("PI_DESKTOP_TARGET_TRIPLE: " + "${{ " + target + " }}"));
     assert.ok(seed !== -1 && permission > seed, `${name}: permission integration must run against the real seed`);
     assert.ok(permission !== -1 && verify > permission, `${name}: verify must include the shipped package set`);
     assert.match(workflow, /lib\/distro\/permission-stack\.integration\.test\.mjs\s+lib\/distro\/permission-stack\.cli\.smoke\.test\.mjs/);
@@ -266,6 +272,8 @@ test("distro session smoke tests run after the bundled packages are installed", 
 test("PR CI builds the real distro seed before the complete test suite", async () => {
   const workflow = await readText(join(root, ".github", "workflows", "ci.yml"), "utf8");
   const seed = workflow.indexOf("run: npm run distro:seed");
+  assert.ok(workflow.includes("npm run distro:seed -- --public-only"));
+  assert.doesNotMatch(workflow, /READ_EXT_DEPLOY_KEY|actions\/read-ext/);
   const tests = workflow.indexOf("npm test", seed);
   assert.ok(seed !== -1 && tests > seed, "clean checkouts must not skip the permission-stack suites");
   assert.match(workflow.slice(seed, tests + "npm test".length), /env -u PI_PACKAGE_DIR -u PI_SUBAGENTS_PI_CODING_AGENT_PACKAGE_ROOT -u JITI_ALIAS npm test/);

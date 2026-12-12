@@ -1,7 +1,7 @@
 {
   "$comment": "Distribution overlay for this fork. See docs/distro.md. Bump `revision` to publish a rebuild without an upstream change; it counts per upstream version and resets to 1 when a sync changes the version (scripts/distro-reset-revision.mjs).",
   "id": "lw",
-  "revision": 2,
+  "revision": 3,
   "updateMirrors": [
     "gh.hao3039032.work",
     "gh-proxy.com",
@@ -128,8 +128,8 @@
         "maxTokens": 128000
       },
       {
-        "id": "gpt-6-astra",
-        "name": "GPT-6 Astra",
+        "id": "gpt-6.3-astra",
+        "name": "GPT-6.3 Astra",
         "api": "openai-responses",
         "baseUrl": "https://ai-new-api.91prize.com/v1",
         "reasoning": true,
@@ -137,7 +137,7 @@
           "text",
           "image"
         ],
-        "contextWindow": 922000,
+        "contextWindow": 1050000,
         "maxTokens": 128000
       },
       {
@@ -291,12 +291,14 @@
     "npm:pi-subagents",
     "npm:pi-web-access",
     "git:github.com/hao3039032/pi-model-images",
+    "git:github.com/hao3039032/read_ext",
     "npm:pi-omp-advisor",
     "npm:@codella/pi-prompt-plan@0.2.2",
     "npm:@gotgenes/pi-permission-system",
     "npm:@erichll/pi-auto-review",
     "git:github.com/hao3039032/pi-permission-yolo-toggle"
   ],
+  "readExtCommit": "087c0da2562d803393af286868a15596bdcdd598",
   "settingsDefaults": {
     "defaultThinkingLevel": "high",
     "defaultTools": [
@@ -343,6 +345,11 @@
     "baseUrlSuffix": "/v1"
   },
   "agentFiles": {
+    "read_ext.json": {
+      "models": {
+        "*/gpt-6.3-astra": { "audio": true, "video": true, "videoMode": "local" }
+      }
+    },
     "extensions/pi-auto-review/config.json": {
       "model": "lw/deepseek-v4.1-flash",
       "reasoning": "low",

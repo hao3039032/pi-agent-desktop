@@ -1,0 +1,26 @@
+name: Fetch read_ext
+description: Check out the pinned plugin after tracing the server, without giving npm or Pi a key.
+inputs:
+  deploy-key:
+    description: Read-only deploy key for hao3039032/read_ext
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      env:
+        HAS_DEPLOY_KEY: ${{ inputs.deploy-key != '' }}
+      run: |
+        if [[ "$HAS_DEPLOY_KEY" != true ]]; then
+          echo "::error::Configure READ_EXT_DEPLOY_KEY (see docs/distro.md)"
+          exit 1
+        fi
+        node -p "'sha=' + require('./distro/distro.json').readExtCommit" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@v7
+      with:
+        repository: hao3039032/read_ext
+        ref: ${{ steps.pin.outputs.sha }}
+        ssh-key: ${{ inputs.deploy-key }}
+        persist-credentials: false
+        path: node_modules/.read-ext

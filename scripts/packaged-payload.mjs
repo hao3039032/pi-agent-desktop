@@ -1,5 +1,6 @@
 import { readdir, readFile, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { isPinnedMediaBinary } from "./distro-ffmpeg.mjs";
 
 /**
  * What must never be inside a staged payload.
@@ -61,6 +62,12 @@ export const PAYLOAD_RULES = [
  * allowlisted anywhere, so this list cannot hide a key.
  */
 export const PAYLOAD_ALLOWED = [
+  {
+    rule: "private-key",
+    path: /^(pi-seed\/)?ffmpeg\/ff(mpeg|probe)(\.exe)?$/,
+    verify: isPinnedMediaBinary,
+    reason: "the SHA-256 pinned FFmpeg binaries include mbedTLS PEM parser markers, not key material",
+  },
   {
     rule: "private-key",
     path: /(^|\/)node_modules\/npm\/(docs|man)\//,
@@ -139,8 +146,9 @@ export const findLocalConfigDirs = (root) => walkLocalConfigDirs(root);
  */
 export const pruneLocalConfig = (root) => walkLocalConfigDirs(root, { remove: true });
 
-function allowedBy(ruleId, path) {
-  return PAYLOAD_ALLOWED.find((entry) => entry.rule === ruleId && entry.path.test(path)) ?? null;
+function allowedBy(ruleId, path, bytes) {
+  return PAYLOAD_ALLOWED.find((entry) => entry.rule === ruleId && entry.path.test(path)
+    && (!entry.verify || entry.verify(path, bytes))) ?? null;
 }
 
 /**
@@ -157,13 +165,13 @@ export async function scanPayload(root, options = {}) {
   const allowed = [];
   let files = 0;
 
-  const record = (rule, path, extra = {}) => {
-    const entry = allowedBy(rule.id, path);
+  const record = (rule, path, bytes) => {
+    const entry = allowedBy(rule.id, path, bytes);
     if (entry) {
       allowed.push({ rule: rule.id, path, reason: entry.reason });
       return;
     }
-    findings.push({ rule: rule.id, describe: rule.describe, path, ...extra });
+    findings.push({ rule: rule.id, describe: rule.describe, path });
   };
 
   async function visit(dir) {
@@ -201,7 +209,7 @@ export async function scanPayload(root, options = {}) {
       for (const rule of PAYLOAD_RULES) {
         if (!rule.matchesContent) continue;
         if (rule.needle && !buffer.includes(rule.needle, 0, "latin1")) continue;
-        if (rule.matchesContent(decoded())) record(rule, path);
+        if (rule.matchesContent(decoded())) record(rule, path, buffer);
       }
       if (buffer.includes("PRIVATE KEY-----", 0, "latin1") && ARMOURED_KEY_BODY.test(decoded())) {
         findings.push({

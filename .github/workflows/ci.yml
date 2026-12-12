@@ -27,7 +27,8 @@ jobs:
       - run: npx tsc --noEmit
       # The permission-stack suites exercise the real gitignored bundle; do
       # not let a clean PR checkout reduce them to skipped tests.
-      - run: npm run distro:seed
+      # PRs need the real permission stack, but must never receive a private checkout or deploy key.
+      - run: npm run distro:seed -- --public-only
       - run: env -u PI_PACKAGE_DIR -u PI_SUBAGENTS_PI_CODING_AGENT_PACKAGE_ROOT -u JITI_ALIAS npm test
 
   # The desktop shell (src-tauri) is otherwise only compiled by the release
