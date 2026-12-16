@@ -34,10 +34,16 @@ const CREDENTIAL_PATHS = [
   ".git-credentials",
   ".pgpass",
   ".npmrc",
+  // pi's own stores of provider keys, MCP secrets and tokens, and private keys.
   ".pi/agent/auth.json",
   ".pi/agent/models.json",
-  ".pi/agent/pi-web",
+  ".pi/agent/mcp.json",
+  ".pi/agent/mcp-auth.json",
   ".pi/agent/web-push.json",
+  ".pi/agent/web-search.json",
+  // The whole pi-web directory (relay identity, relay config and devices, telemetry,
+  // file-change history, settings): see the comment above.
+  ".pi/agent/pi-web",
 ] as const;
 
 // Default macOS and Windows volumes are case-insensitive: `~/.SSH/id_rsa` opens the key.

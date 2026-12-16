@@ -8,6 +8,7 @@ import { desktopTargetTriple, readMachOCpuTypes, requiredMachOCpuType } from "./
 import { piExecutableName, stagePiDistribution, stagePiExecutableOnly } from "./pi-cli-distribution.mjs";
 import { assertPayloadClean, findLocalConfigDirs, pruneLocalConfig } from "./packaged-payload.mjs";
 import { piPackageDirNames } from "./pi-packages.mjs";
+import { switchSdkToBundle } from "./sdk-bundle.mjs";
 import { dedupeNestedPackages, externalPackageSpecifiers, findNestedPiScopePackages, stageCompletePackage, stageResolvedClosure } from "./stage-package.mjs";
 
 const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -261,6 +262,16 @@ async function assembleServer() {
         join(nestedDestinationPackage, "package.json"),
       );
     }
+  }
+
+  // Run the SDK from pi's own bundle: a few hundred module files at startup
+  // instead of about two thousand, each one a virus-scanner check on Windows
+  // (#299). See scripts/sdk-bundle.mjs for what stays unbundled and why.
+  if (process.env.PI_DESKTOP_UNBUNDLED_SDK !== "1") {
+    const { removed } = switchSdkToBundle(
+      join(serverResourcesDir, "node_modules", "@earendil-works", "pi-coding-agent"),
+    );
+    console.log(`[prepare-desktop] pi-coding-agent runs from dist/bundle (${removed} unbundled files dropped)`);
   }
 
   // node-pty loads its native binding through a runtime-computed path

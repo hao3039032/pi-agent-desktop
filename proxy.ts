@@ -15,6 +15,7 @@ import { pageFramingHeaders } from "@/lib/frame-ancestors";
 import {
   isRemoteAccessHost,
   isLocalRequest,
+  isLoopbackRequest,
   isTailscaleFunnelRequest,
   isRemoteAccessRequestAuthorized,
   readRemoteAccessConfig,
@@ -100,9 +101,12 @@ function routeRequest(request: NextRequest): NextResponse {
 
   // The Rust shell checks this non-secret instance id before creating its
   // WebView (and keeps probing it). It conveys no authentication privilege.
+  // Read by loopback, not by `isLocalRequest`: with "Allow network access" the
+  // server binds beyond loopback and that check would hold the shell's own
+  // probe for a browser password the shell does not have (#LW).
   if (request.nextUrl.pathname === "/api/desktop/identity"
     && (request.method === "GET" || request.method === "HEAD")
-    && isLocalRequest(request)) return NextResponse.next();
+    && isLoopbackRequest(request)) return NextResponse.next();
 
   // Only native-token authenticated bootstrap/settings calls bypass the browser
   // password. Host, Origin and relay checks above still apply.

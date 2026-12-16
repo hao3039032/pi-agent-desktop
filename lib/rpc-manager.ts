@@ -4,7 +4,7 @@ import type { AgentSessionServices } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "fs";
-import { dirname, resolve } from "path";
+import { dirname, join, resolve } from "path";
 import { isDeepStrictEqual } from "util";
 import { validateAgentImages } from "./image-attachments";
 import { resolvePiExecutable, startCliRpcSessionFromManager } from "./pi-rpc/factory";
@@ -13,6 +13,8 @@ import { userImageDisplayText, userMessageImageCount } from "./user-image-displa
 import { withSessionWriterLock } from "./session-writer-lock";
 import { cwdMissingError } from "./missing-cwd";
 import { createProjectCommandBashOperations } from "./project-command-env";
+import { createAppModelRuntime } from "./app-model-runtime";
+import { recordUsage } from "./telemetry/store";
 import { invalidateModelsCache } from "./models-cache";
 import { invalidateModelRuntimeWithExtensions } from "./model-runtime";
 import { findDeferredModel } from "./deferred-provider-models";
@@ -356,18 +358,23 @@ function titleRuntimeFor(agentDir: string): Promise<AgentSessionServices> {
     // Only the model catalog and its credentials matter here: loading extensions,
     // skills, templates or context files just to name a session would be waste.
     // The agent dir stands in for the cwd for the same reason (lib/model-runtime.ts),
-    // so no project's resources leak into a shared runtime.
-    runtime = createAgentSessionServices({
-      cwd: agentDir,
-      agentDir,
-      resourceLoaderOptions: {
-        noExtensions: true,
-        noSkills: true,
-        noPromptTemplates: true,
-        noThemes: true,
-        noContextFiles: true,
-      },
-    });
+    // so no project's resources leak into a shared runtime. The runtime is the
+    // app's (createAppModelRuntime): a default one would offer what the app
+    // keeps out (Google AI Ultra). The promise is cached, so concurrent titles
+    // share one creation; a failed one is tried again.
+    runtime = createAppModelRuntime({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json") })
+      .then((modelRuntime) => createAgentSessionServices({
+        cwd: agentDir,
+        agentDir,
+        modelRuntime,
+        resourceLoaderOptions: {
+          noExtensions: true,
+          noSkills: true,
+          noPromptTemplates: true,
+          noThemes: true,
+          noContextFiles: true,
+        },
+      }));
     titleRuntimes.set(key, runtime);
     runtime.catch(() => titleRuntimes.delete(key));
   }
@@ -558,6 +565,16 @@ function isCompactionInProgressError(error: unknown): boolean {
 // AgentSessionWrapper
 // Wraps AgentSession with the same interface the rest of the app expects
 // ============================================================================
+
+/**
+ * Commands a person chose to run, counted per day for "Send error reports and
+ * usage data" (lib/telemetry/). Status reads and dialog plumbing are left out.
+ */
+const COUNTED_COMMAND_TYPES = new Set([
+  "prompt", "steer", "follow_up", "abort", "bash", "compact", "fork", "fork_branch", "clone",
+  "navigate_tree", "set_model", "set_thinking_level", "set_tools", "set_session_name", "reload",
+  "set_auto_compaction", "set_auto_retry",
+]);
 
 export class AgentSessionWrapper {
   // A Set, not an array: an SSE stream unsubscribes from inside emit() when it
@@ -1931,6 +1948,7 @@ export class AgentSessionWrapper {
       this.lastCommandType = typeof type === "string" ? type : null;
       this.lastCommandAt = Date.now();
     }
+    if (COUNTED_COMMAND_TYPES.has(type)) recordUsage(`cmd.${type}`);
     const allowedDuringReplacement = COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT.has(type);
     if (this.sessionReplacement && !allowedDuringReplacement) {
       throw new Error("Session is being copied to a new session");
@@ -4687,6 +4705,9 @@ async function startRpcSessionLocked(
         const offline = await createAgentSessionServices({
           cwd: sessionCwd,
           agentDir: getAgentDir(),
+          // Nothing here runs a model, but the app's runtime keeps a default one
+          // (with Google AI Ultra) from being built around the exclusion.
+          modelRuntime: await createAppModelRuntime({ authPath: join(getAgentDir(), "auth.json"), modelsPath: join(getAgentDir(), "models.json") }),
           ...(projectTrustReloadOptions(sessionCwd, getAgentDir())
             ? { resourceLoaderReloadOptions: projectTrustReloadOptions(sessionCwd, getAgentDir()) }
             : {}),

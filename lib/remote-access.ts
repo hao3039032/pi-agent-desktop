@@ -223,12 +223,27 @@ function isLoopbackAddress(address: string): boolean {
  * X-Forwarded-For with the socket address (127.0.0.1 for this computer) when
  * the request has none, and keeps a proxy's value; Tailscale Serve overwrites
  * it with the visitor's tailnet address. The server binds 127.0.0.1, so a
- * non-loopback first hop can only have come through a proxy. (A local process
- * could forge one, but it is already on this computer.)
+ * non-loopback hop can only have come through a proxy. (A local process
+ * could forge one, but it is already on this computer.) A server listening
+ * beyond loopback is handled by `isNetworkExposedServer` instead.
  */
 export function isRelayedFromAnotherMachine(request: Request): boolean {
-  const first = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return Boolean(first) && !isLoopbackAddress(first!);
+  // Every hop, not only the first: a proxy appends the address it saw, so a
+  // client that writes a loopback first hop itself is still caught by the next.
+  const hops = request.headers.get("x-forwarded-for")?.split(",").map((hop) => hop.trim()).filter(Boolean) ?? [];
+  return hops.some((hop) => !isLoopbackAddress(hop));
+}
+
+/**
+ * True when the server was started to accept connections from other machines
+ * (`dev:lan` / `start:lan` set PI_WEB_HOSTNAME=0.0.0.0). Host and
+ * X-Forwarded-For are whatever the client sent there, so neither can prove a
+ * request came from this computer.
+ */
+export function isNetworkExposedServer(env: NodeJS.ProcessEnv = process.env): boolean {
+  const host = env.PI_WEB_HOSTNAME?.trim().toLowerCase();
+  if (!host) return false;
+  return !(host === "localhost" || host === "::1" || host === "[::1]" || host.startsWith("127."));
 }
 
 /**
@@ -242,6 +257,25 @@ export function isRelayedFromAnotherMachine(request: Request): boolean {
  * the allow list is treated as the owner.
  */
 export function isLocalRequest(request: Request): boolean {
+  // A LAN listener cannot tell this computer from a peer that forges a loopback
+  // Host: the local-only actions stay off there, like a chat's unlock.
+  if (isNetworkExposedServer()) return false;
+  return isLoopbackRequest(request);
+}
+
+/**
+ * The loopback reading of a request, whatever address the server binds: a
+ * loopback Host, not relayed from another machine, and nothing Tailscale Serve
+ * adds (`isLocalRequest` without its `isNetworkExposedServer` guard).
+ *
+ * For the desktop shell's and its WebView's own calls, which carry the
+ * per-process desktop token or a cookie keyed by it (or, for the identity
+ * probe, convey no privilege at all): the desktop's "Allow network access"
+ * binds beyond loopback, and those calls still arrive from this computer. A LAN
+ * peer can forge the Host but neither the token nor the cookie, so this is not
+ * a gate for anything a peer could use.
+ */
+export function isLoopbackRequest(request: Request): boolean {
   const hostname = requestHostname(request)?.replace(/^\[|\]$/g, "");
   if (!hostname) return false;
   const loopback = hostname === "localhost"

@@ -6,6 +6,7 @@ import {
   type ScheduledRunMarkerData,
 } from "../scheduled-run-marker";
 import type { MessageParams, RunErrorCode, RunStatus, RunTrigger, ScheduledTask } from "./types";
+import { recordUsage } from "../telemetry/store";
 
 export { SCHEDULED_RUN_ENTRY_TYPE };
 
@@ -78,6 +79,7 @@ export async function executeRun(
   /** Called once for each extension dialog that blocks the run until someone answers it. */
   onAttention?: () => void,
 ): Promise<RunOutcome> {
+  recordUsage(info.trigger === "manual" ? "scheduled.run.manual" : "scheduled.run.auto");
   const toolNames = getToolNamesForPreset(task.toolPreset) ?? [];
   let sessionId: string | undefined;
   let unsubscribe: (() => void) | undefined;
