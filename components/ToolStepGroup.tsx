@@ -10,7 +10,9 @@ const MAX_TOOL_NAMES = 3;
 /**
  * A run of tool steps folded into one row (lib/tool-step-groups.ts):
  * "bash ×4 · read ×2 · 6 calls · 1m 12s", the newest call's arguments, and a
- * failed or running mark. Opening it shows the steps as they always drew.
+ * running mark. Opening it shows the steps as they always drew, each failed
+ * one marked there. The folded row does not count failures: a model retrying
+ * a tool is normal, and a count on the row read as a verdict on the run.
  * `reveal` opens it for a search hit inside.
  */
 export function ToolStepGroup({ summary, running = false, reveal = false, registerRef, children }: {
@@ -49,7 +51,6 @@ export function ToolStepGroup({ summary, running = false, reveal = false, regist
         </span>
         <span className="tool-step-group-preview">{preview}</span>
         <span className="tool-step-group-meta">
-          {summary.failed > 0 && <span className="tool-step-group-failed">{t("chat.toolStepsFailed", { count: summary.failed })}</span>}
           {running && summary.pending > 0 && <span className="tool-step-group-running">{t("chat.toolStepsRunning")}</span>}
           <span>{t("chat.toolStepCalls", { count: summary.calls })}</span>
           {summary.seconds !== null && <span>{formatStepSeconds(summary.seconds)}</span>}

@@ -5763,9 +5763,6 @@ html.dark {
   font-size: var(--fs-micro);
   font-variant-numeric: tabular-nums;
 }
-.tool-step-group-failed {
-  color: var(--danger);
-}
 .tool-step-group-running {
   color: var(--accent);
 }

@@ -747,7 +747,6 @@ export const enLocale: LocalePlugin = {
     "chat.toolCall": "tool call",
     "chat.toolCalls": "tool calls",
     "chat.toolStepCalls": "{count} calls",
-    "chat.toolStepsFailed": "{count} failed",
     "chat.toolStepsRunning": "running",
     "chat.toolStepsMoreTools": "{count} more",
     "chat.expandToolSteps": "Show these steps",

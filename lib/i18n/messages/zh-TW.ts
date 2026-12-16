@@ -747,7 +747,6 @@ export const zhTWLocale: LocalePlugin = {
     "chat.toolCall": "次工具呼叫",
     "chat.toolCalls": "次工具呼叫",
     "chat.toolStepCalls": "{count} 次呼叫",
-    "chat.toolStepsFailed": "{count} 次失敗",
     "chat.toolStepsRunning": "執行中",
     "chat.toolStepsMoreTools": "另 {count} 種",
     "chat.expandToolSteps": "展開這些步驟",

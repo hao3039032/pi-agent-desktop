@@ -747,7 +747,6 @@ export const zhCNLocale: LocalePlugin = {
     "chat.toolCall": "次工具调用",
     "chat.toolCalls": "次工具调用",
     "chat.toolStepCalls": "{count} 次调用",
-    "chat.toolStepsFailed": "{count} 次失败",
     "chat.toolStepsRunning": "运行中",
     "chat.toolStepsMoreTools": "另 {count} 种",
     "chat.expandToolSteps": "展开这些步骤",

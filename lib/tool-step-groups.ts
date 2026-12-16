@@ -92,7 +92,6 @@ export interface ToolStepSummary {
   byTool: Array<[string, number]>;
   /** Seconds from each step's end to its results, summed; null while none finished. */
   seconds: number | null;
-  failed: number;
   pending: number;
   lastCall: ToolCallContent | null;
 }
@@ -100,7 +99,7 @@ export interface ToolStepSummary {
 /** What a folded run says about itself, from its steps and the turn's tool results. */
 export function summarizeToolSteps(messages: readonly AgentMessage[], toolResults: ReadonlyMap<string, ToolResultMessage> | undefined): ToolStepSummary {
   const counts = new Map<string, number>();
-  let steps = 0, calls = 0, failed = 0, pending = 0, seconds = 0, timed = false;
+  let steps = 0, calls = 0, pending = 0, seconds = 0, timed = false;
   let lastCall: ToolCallContent | null = null;
   for (const message of messages) {
     if (message.role !== "assistant") continue;
@@ -114,7 +113,6 @@ export function summarizeToolSteps(messages: readonly AgentMessage[], toolResult
       counts.set(call.toolName, (counts.get(call.toolName) ?? 0) + 1);
       const result = toolResults?.get(call.toolCallId);
       if (!result) { pending += 1; continue; }
-      if (result.isError) failed += 1;
       if (result.timestamp && assistant.timestamp && result.timestamp > assistant.timestamp) {
         seconds += (result.timestamp - assistant.timestamp) / 1000;
         timed = true;
@@ -122,7 +120,7 @@ export function summarizeToolSteps(messages: readonly AgentMessage[], toolResult
     }
   }
   const byTool = [...counts].sort((a, b) => b[1] - a[1]);
-  return { steps, calls, byTool, seconds: timed ? Math.round(seconds) : null, failed, pending, lastCall };
+  return { steps, calls, byTool, seconds: timed ? Math.round(seconds) : null, pending, lastCall };
 }
 
 /** "45s", "1m 12s", "1h 3m". */
