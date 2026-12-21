@@ -2,36 +2,38 @@
  * One-time distro default: start a session with the loader tools only
  * (fork-owned; see docs/distro.md).
  *
- * Both bundled extensions register their whole tool set eagerly under their own
- * default (`toolActivation: "auto"`). `auto` only keeps the lazy loader when the
+ * pi-web-access registers its whole tool set eagerly under its own default
+ * (`toolActivation: "auto"`). `auto` only keeps the lazy loader when the
  * selected model's provider accepts a tool added mid-conversation; the models
  * this distro ships run through the LW provider (an `anthropic-messages` HTTP
  * endpoint), and none of the models the distro ships declares that support in
  * its `compat` block — so `auto` falls back to eager there and a fresh parent
  * session declares on every request:
  *
- *   - pi-subagents: `subagent`, `bg_wait`, `subagent_supervisor`,
- *     `contact_supervisor` (`contact_supervisor` rides along with `subagent`)
  *   - pi-web-access: `web_search`, `source_check`, `fetch_content`,
  *     `get_search_content`
  *
  * Most sessions use neither, yet every request pays for those declarations.
  * `"dynamic"` keeps the loader-only shape on every model: a new session
- * declares `subagents_enable` and `web_enable` alone, and the real tools appear
- * on the next model request after the model calls the loader. That request
- * carries a changed tool list, so Pi resends the whole conversation and its
- * cached prefix is lost — one prompt-cache miss. `auto` falls back to eager on a
- * model whose `compat` declares no mid-conversation tool changes precisely to
- * avoid that miss; nothing about such a model prevents the tools from being
- * added there, and `"dynamic"` puts every model on the loader path and pays it.
- * The trade-off is that single miss against the schemas on every request before
- * it. pi-subagents likewise hands a restored older session one
- * `subagents_enable` pass, at the same one-off cost.
+ * declares `web_enable` alone, and the real tools appear on the next model
+ * request after the model calls the loader. That request carries a changed
+ * tool list, so Pi resends the whole conversation and its cached prefix is
+ * lost — one prompt-cache miss. `auto` falls back to eager on a model whose
+ * `compat` declares no mid-conversation tool changes precisely to avoid that
+ * miss; nothing about such a model prevents the tools from being added there,
+ * and `"dynamic"` puts every model on the loader path and pays it. The
+ * trade-off is that single miss against the schemas on every request before it.
+ *
+ * pi-subagents took the same switch until 0.91, which removed the setting (and
+ * the `subagents_enable` loader with it: its nine tools are declared from the
+ * start, the rarely used ones load through Pi's tool search) and refuses a
+ * config that still sets it. It is no longer seeded here, and
+ * lib/distro/subagent-setting-removal.ts takes the key back out of the files
+ * this seed and `distro.json` wrote it into.
  *
  * Only "bridges that hand Pi's tools to another agent SDK" defer the change to
  * the next *user* prompt, because they fix the tool list for a whole prompt
- * (pi-subagents documents that case and points those users at
- * `--exclude-tools subagents_enable`). This distro's `lw` provider is a plain
+ * (pi-web-access documents that case). This distro's `lw` provider is a plain
  * `anthropic-messages` HTTP endpoint, not such a bridge.
  *
  * `"eager"` is the opposite choice, made deliberately by a user who would
@@ -74,7 +76,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { readJsonObject, writeJsonObject } from "./json-file";
 
-/** The value both extensions accept for "loader first, tools on demand". */
+/** The value pi-web-access accepts for "loader first, tools on demand". */
 export const LAZY_TOOL_ACTIVATION = "dynamic";
 
 /**
@@ -86,9 +88,8 @@ export const LAZY_TOOL_ACTIVATION_FILES = [
   // pi-web-access: `web_enable` loads the four web tools. Created by the service
   // form rather than seeded: a bare file here would take priority over the
   // legacy `~/.pi/web-search.json` an existing user may still be configured in.
+  // pi-subagents is not here any more: 0.91 removed its `toolActivation`.
   "web-search.json",
-  // pi-subagents: `subagents_enable` loads subagent/bg_wait/subagent_supervisor.
-  "extensions/subagent/config.json",
 ];
 
 export interface LazyToolActivationReport {

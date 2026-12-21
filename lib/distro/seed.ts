@@ -343,12 +343,14 @@ export async function seedAgentDir(resourcesDir: string, agentDir = getAgentDir(
     }
   }
 
-  // One-time lazy tool activation (v0.7.402): the bundled pi-subagents and
-  // pi-web-access start a fresh session with only their loader tool
-  // (`subagents_enable` / `web_enable`) instead of declaring eight tool schemas
-  // on the first request. Existing installs are the reason this is a migration
-  // rather than an `agentFiles` default: their config files already exist, and
-  // a value they chose themselves is never overwritten.
+  // One-time lazy tool activation (v0.7.402): the bundled pi-web-access starts
+  // a fresh session with only its loader tool (`web_enable`) instead of
+  // declaring four tool schemas on the first request. (pi-subagents took the
+  // same switch until 0.91 removed the setting; the 0.9.501 release migration
+  // below takes the key back out of the files this once wrote it into.)
+  // Existing installs are the reason this is a migration rather than an
+  // `agentFiles` default: their config files already exist, and a value they
+  // chose themselves is never overwritten.
   if (!migrations.toolActivation) {
     try {
       const report = applyLazyToolActivation(agentDir);

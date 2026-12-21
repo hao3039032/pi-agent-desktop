@@ -4,6 +4,7 @@ import { applyExaFallbackMigration } from "./exa-fallback";
 import { applySessionAffinityMigration } from "./session-affinity-migration";
 import { applyOpenAICompletionsMigration } from "./openai-completions-migration";
 import { applyExaDefaultMigration } from "./exa-default-migration";
+import { applySubagentSettingRemoval } from "./subagent-setting-removal";
 import { applyYoloToggleMigration } from "./yolo-toggle-migration";
 
 export interface ReleaseMigrationContext {
@@ -70,6 +71,16 @@ export const RELEASE_MIGRATIONS: readonly ReleaseMigration[] = [
       const report = applyYoloToggleMigration(agentDir, context);
       if (report.written.length) console.log(`[distro] YOLO toggle: wrote ${report.written.join(", ")}`);
       if (report.kept.length) console.log(`[distro] YOLO toggle: ${report.kept.join("; ")}`);
+    },
+  },
+  {
+    version: "0.9.501",
+    run(agentDir) {
+      // pi-subagents 0.91 refuses a config that still sets toolActivation & co.;
+      // this distro seeded that key. The seed stopped writing it; this takes it back out.
+      const report = applySubagentSettingRemoval(agentDir);
+      for (const { file, keys } of report.removed) console.log(`[distro] pi-subagents config: removed ${keys.join(", ")} from ${file}`);
+      if (report.invalid.length) console.warn(`[distro] pi-subagents config: left unparsable: ${report.invalid.join(", ")}`);
     },
   },
 ];
