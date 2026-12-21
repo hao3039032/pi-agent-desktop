@@ -189,6 +189,15 @@ function routeRequest(request: NextRequest): NextResponse {
       }
       return NextResponse.redirect(loginUrl);
     }
+    // The login page shares the root layout, whose <link> asks for the user's stylesheet.
+    // A Basic challenge on it makes browsers open their own password dialog over the
+    // form, so it gets an empty sheet. Sec-Fetch-* cannot tell that request apart:
+    // browsers leave it out over plain http on a LAN. A Basic client still signs in.
+    if (request.nextUrl.pathname === "/api/custom-css" && request.method === "GET" && !authorization) {
+      return new NextResponse("", {
+        headers: { "Cache-Control": "no-store", "Content-Type": "text/css; charset=utf-8" },
+      });
+    }
     // No WWW-Authenticate challenge: a Basic realm makes browsers raise the
     // native credential dialog on top of the /login redirect flow. Clients that
     // proactively send Authorization: Basic are still validated above.

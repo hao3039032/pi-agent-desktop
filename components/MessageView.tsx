@@ -478,7 +478,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
     copyText(copyTarget).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    });
+    }).catch(() => {});
   };
 
   return (
@@ -838,7 +838,7 @@ function AssistantMessageView({
     copyText(stripAnsi(textContent)).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    });
+    }).catch(() => {});
   };
   // A step that calls a tool is part of the work, not an answer: its text is a
   // line like "let me check the config", and a Copy row under each of a turn's
@@ -1804,7 +1804,7 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
     copyText(text || detailsText).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    });
+    }).catch(() => {});
   };
 
   return (

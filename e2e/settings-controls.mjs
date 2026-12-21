@@ -18,6 +18,7 @@ const counts = {extensions:0, skills:0, prompts:0, themes:0};
 const data = {
   '/api/terminal/settings':{shell:'auto',defaultShell:'PowerShell 7',options:[{value:'C:/PowerShell/pwsh.exe',label:'PowerShell 7'}],unavailable:false},
   '/api/chat-settings':{model:null,thinkingLevel:null,instructions:'',allowedTools:[],confirmSave:false,instructionsMaxChars:8000},
+  '/api/agent-behavior':{autoCompaction:true,autoRetry:true,steeringMode:'one-at-a-time',followUpMode:'all'},
   '/api/updates':{components:[],updates:[]},
   '/api/distro':{providerId:'lw',providerName:'LW',configured:true,baseUrl:'https://example.invalid',hasApiKey:true,npmMirror:false},
   '/api/models':{models:{}, modelList:[], defaultModel:null, thinkingLevels:{}, thinkingLevelMaps:{}, thinkingLevelPins:{}},
@@ -70,9 +71,12 @@ async function segments(page, group) {
   if(await next.count()){
     await next.hover(); assert.equal(await selected.evaluate(el=>getComputedStyle(el).backgroundColor),fill,'neighbor hover must preserve selection');
     const target = await next.evaluate(el=>el.tagName==='LABEL');
-    const focus = target ? next.locator('input') : next;
+    // A group of radio buttons is one Tab stop, its checked one; arrows reach the others.
+    const radio = await next.getAttribute('role')==='radio';
+    const ring = radio ? selected : next;
+    const focus = target ? next.locator('input') : ring;
     await focus.focus(); await page.keyboard.press('Tab'); await page.keyboard.press('Shift+Tab');
-    assert.ok(await next.evaluate(el=>parseFloat(getComputedStyle(el).outlineWidth)>=2),'segment keyboard focus must be visible');
+    assert.ok(await ring.evaluate(el=>parseFloat(getComputedStyle(el).outlineWidth)>=2),'segment keyboard focus must be visible');
   }
   return metrics;
 }
@@ -97,6 +101,8 @@ try {
       for(const color of surfaces.actual)assert.equal(color,surfaces.expected,`${section} content, sidebar and footer must share General/Appearance's surface`);
       if(theme==='light')assert.equal(surfaces.expected,'rgb(255, 255, 255)');
       if(section==='general'||section==='appearance') {
+        // Server-backed choices have no selection until their values arrive.
+        if(section==='general')await host.getByRole('radiogroup',{name:'Deliver steering messages'}).locator('[aria-checked="true"]').waitFor();
         const groups = host.locator('.settings-language-options,.settings-theme-options,.settings-send-mode-options,.settings-choice-group');
         assert.ok(await groups.count()>0);
         for(const group of await groups.all()) await segments(page,group);

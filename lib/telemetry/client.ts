@@ -5,6 +5,8 @@
  * that knows whether the switch is on.
  */
 
+import { describeErrorValue } from "./error-value";
+
 const FLUSH_DELAY_MS = 30_000;
 const MAX_ERRORS_PER_PAGE = 20;
 
@@ -62,13 +64,11 @@ function reportError(kind: string, message: string, stack: string | undefined, w
   flushTimer = setTimeout(() => send(false), 2_000);
 }
 
-function describe(value: unknown): { kind: string; message: string; stack?: string } {
-  if (value instanceof Error) return { kind: value.name, message: value.message, stack: value.stack };
-  return { kind: "NonError", message: typeof value === "string" ? value : "" };
-}
-
 /** Called once by components/TelemetryReporter.tsx. Returns the cleanup. */
 export function installTelemetryReporter(): () => void {
+  // Signed out, every telemetry route answers 401 with a Basic challenge, which opens the
+  // browser's own password dialog over the login form. Signing in loads a new page.
+  if (window.location.pathname === "/login") return () => {};
   let cancelled = false;
   void fetch("/api/telemetry/settings")
     .then((response) => (response.ok ? response.json() : null))
@@ -83,11 +83,11 @@ export function installTelemetryReporter(): () => void {
     // A cross-origin script or an extension: nothing to act on.
     if (!event.error && (!event.message || event.message === "Script error.")) return;
     if (typeof event.message === "string" && event.message.startsWith("ResizeObserver loop")) return;
-    const { kind, message, stack } = describe(event.error ?? event.message);
+    const { kind, message, stack } = describeErrorValue(event.error ?? event.message);
     reportError(kind, message, stack, `page ${window.location.pathname}`);
   };
   const onRejection = (event: PromiseRejectionEvent) => {
-    const { kind, message, stack } = describe(event.reason);
+    const { kind, message, stack } = describeErrorValue(event.reason);
     // Aborted fetches are how the app cancels work, not failures.
     if (kind === "AbortError") return;
     reportError(kind, message, stack, `page ${window.location.pathname}`);

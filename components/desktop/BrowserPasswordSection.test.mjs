@@ -90,6 +90,7 @@ test("desktop login bootstrap never renders a password input, retries failures, 
   let calls = 0;
   const destinations = [];
   const mocks = { ...common, "next/image": () => null,
+    "@/lib/branding": { PRODUCT_NAME: "Pi Agent" },
     "@/lib/login-destination": { safeLoginDestination: (value) => value || "/" },
     "@/lib/desktop-native": { isTauriDesktop: () => true, authenticateDesktopNative: async () => { if (++calls === 1) throw new Error("temporary"); } },
   };

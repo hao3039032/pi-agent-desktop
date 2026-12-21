@@ -1,5 +1,5 @@
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { createAgentSessionServices, getAgentDir, SessionManager, Theme, type ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { createAgentSessionServices, getAgentDir, SessionManager, SettingsManager, Theme, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionServices } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { randomUUID } from "crypto";
@@ -3953,6 +3953,40 @@ export function getRpcSession(sessionId: string): AgentSessionWrapper | undefine
 export function getLiveRpcSession(sessionId: string): AgentSessionWrapper | undefined {
   const rpc = getRpcSession(sessionId);
   return rpc?.isAlive() ? rpc : undefined;
+}
+
+/**
+ * Each live session keeps its own copy of settings.json. After Settings writes the global file,
+ * have them read it again, as pi's `/reload` does, so the change holds in sessions already open.
+ * A project's own settings still win, and one session that fails keeps its copy and must not
+ * fail the save.
+ *
+ * The CLI engine: the copy lives in the `pi --mode rpc` child, which has no settings-only
+ * reload over RPC (its `reload` restarts extensions too, and is refused while a turn runs).
+ * So the file is read again here with the SDK's own project-aware `SettingsManager`, as the
+ * in-process path did through the session's manager, and the resolved values are pushed to the
+ * child as the commands pi's RPC offers for them (auto-compaction, auto-retry, and the two
+ * queue delivery modes). An untrusted project's `.pi/settings.json` is not read, as at start.
+ */
+export async function reloadLiveSessionSettings(): Promise<void> {
+  const agentDir = getAgentDir();
+  await Promise.all([...getRegistry().values()].map(async (session) => {
+    if (!session.isAlive()) return;
+    try {
+      const settingsManager = SettingsManager.create(session.cwd, agentDir, {
+        projectTrusted: getProjectTrustStatus(session.cwd, agentDir).trusted,
+      });
+      await settingsManager.reload();
+      if (!session.isAlive()) return;
+      const inner = session.inner;
+      inner.setAutoCompactionEnabled(settingsManager.getCompactionEnabled());
+      inner.setAutoRetryEnabled(settingsManager.getRetryEnabled());
+      inner.setSteeringMode?.(settingsManager.getSteeringMode());
+      inner.setFollowUpMode?.(settingsManager.getFollowUpMode());
+    } catch (error) {
+      console.error(`[settings] session ${session.sessionId} could not reload its settings:`, error);
+    }
+  }));
 }
 
 /**

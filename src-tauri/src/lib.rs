@@ -4,7 +4,7 @@ use std::{
     io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::Mutex,
     thread,
     time::{Duration, Instant},
@@ -806,7 +806,7 @@ fn server_identity_matches(address: SocketAddr, expected_instance_id: &str) -> b
 
 #[cfg(feature = "custom-protocol")]
 fn wait_for_server(
-    child: &mut Child,
+    server: &DesktopServer,
     address: SocketAddr,
     expected_instance_id: &str,
     log_path: &Path,
@@ -817,7 +817,7 @@ fn wait_for_server(
     let mut attempts = 0_u32;
     let mut last_failure = String::from("no probe ran");
     while Instant::now() < deadline {
-        if let Some(status) = child.try_wait()? {
+        if let Some(status) = server.try_wait_child()? {
             return Err(io::Error::other(format!(
                 "Pi Agent server exited early with {status}; see {}",
                 log_path.display()
@@ -833,7 +833,7 @@ fn wait_for_server(
             Ok(()) => {
                 // Re-check after the HTTP handshake. A losing child can exit with
                 // EADDRINUSE while another process is answering on the same port.
-                if let Some(status) = child.try_wait()? {
+                if let Some(status) = server.try_wait_child()? {
                     return Err(io::Error::other(format!(
                         "Pi Agent server exited during startup with {status}; see {}",
                         log_path.display()
@@ -938,7 +938,7 @@ fn start_packaged_server(
     // Spawn lives in a closure so the slow-start retry can launch a fresh
     // server process (a cold first attempt often leaves the child wedged or
     // merely slow; a respawn under a bigger budget succeeds on slow machines).
-    let spawn_server = || -> io::Result<(Child, SocketAddr, Command)> {
+    let spawn_server = || -> io::Result<(DesktopServer, SocketAddr)> {
         // The log handles are consumed by Stdio; reopen for every spawn.
         let stdout = OpenOptions::new()
             .create(true)
@@ -993,9 +993,10 @@ fn start_packaged_server(
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
 
-        let child = command.spawn()?;
         let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-        Ok((child, address, command))
+        let server =
+            DesktopServer::restartable(DesktopServer::spawn_process(&mut command)?, command);
+        Ok((server, address))
     };
 
     let timeout = if launched_at_login() {
@@ -1003,9 +1004,9 @@ fn start_packaged_server(
     } else {
         SERVER_START_TIMEOUT
     };
-    let (mut child, mut address, mut command) = spawn_server()?;
+    let (mut server, mut address) = spawn_server()?;
     if let Err(first_error) =
-        wait_for_server(&mut child, address, desktop_instance_id, &log_path, timeout)
+        wait_for_server(&server, address, desktop_instance_id, &log_path, timeout)
     {
         desktop_log(
             app,
@@ -1016,23 +1017,23 @@ fn start_packaged_server(
                 server_log_tail(&log_path)
             ),
         );
-        DesktopServer::running(child).stop();
+        // Releases the first process: its job handle on Windows, the group on unix.
+        server.stop();
 
-        let (mut retry_child, retry_address, retry_command) = spawn_server()?;
+        let (retry_server, retry_address) = spawn_server()?;
         match wait_for_server(
-            &mut retry_child,
+            &retry_server,
             retry_address,
             desktop_instance_id,
             &log_path,
             SERVER_START_TIMEOUT_SLOW,
         ) {
             Ok(()) => {
-                child = retry_child;
+                server = retry_server;
                 address = retry_address;
-                command = retry_command;
             }
             Err(retry_error) => {
-                DesktopServer::running(retry_child).stop();
+                retry_server.stop();
                 desktop_log(
                     app,
                     &format!(
@@ -1048,7 +1049,7 @@ fn start_packaged_server(
     }
 
     let url = format!("http://127.0.0.1:{}", address.port()).parse()?;
-    Ok((url, DesktopServer::restartable(child, command)))
+    Ok((url, server))
 }
 
 #[cfg(test)]

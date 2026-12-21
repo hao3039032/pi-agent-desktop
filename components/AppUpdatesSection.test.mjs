@@ -4,7 +4,8 @@ import test from "node:test";
 
 const section = await readFile(new URL("./AppUpdatesSection.tsx", import.meta.url), "utf8");
 const updater = await readFile(new URL("../lib/desktop-updater.ts", import.meta.url), "utf8");
-const locales = await readFile(new URL("../lib/i18n/locale-plugins.ts", import.meta.url), "utf8");
+// The fork layer is one file per language (lib/i18n/fork-messages); read all three as one text.
+const locales = (await Promise.all(["en", "zh-CN", "zh-TW"].map((locale) => readFile(new URL(`../lib/i18n/fork-messages/${locale}.ts`, import.meta.url), "utf8")))).join("\n");
 const native = await readFile(new URL("../lib/desktop-native.ts", import.meta.url), "utf8");
 const availabilityRoute = await readFile(
   new URL("../app/api/desktop/update-availability/route.ts", import.meta.url),

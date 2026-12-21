@@ -29,6 +29,9 @@ pub use platform_tray::build_platform_tray;
 pub use server::{CloseQuits, DesktopApiToken, DesktopServer};
 #[cfg(feature = "custom-protocol")]
 pub(crate) use server::RestartResult;
+// Test fixtures in other modules hold an already-spawned child.
+#[cfg(test)]
+pub(crate) use server::ServerProcess;
 pub use webview_recovery::{is_rebuilding_main_window, on_main_window_destroyed};
 pub use window::{build_window, launched_at_login, AUTOSTART_ARG};
 

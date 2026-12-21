@@ -2825,7 +2825,7 @@ dependencies = [
 
 [[package]]
 name = "pi-agent-desktop"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "dunce",
  "getrandom 0.3.4",
@@ -2853,6 +2853,7 @@ dependencies = [
  "window-vibrancy",
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

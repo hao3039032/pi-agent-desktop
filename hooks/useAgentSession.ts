@@ -70,7 +70,7 @@ import { createSideChat, SIDE_REFUSAL_MESSAGES } from "@/lib/side-chat-client";
 import { branchSummaryHolds, useBranchSummary } from "@/hooks/useBranchSummary";
 import { compactNoopMessage, useCompactNotice } from "@/hooks/useCompactNotice";
 import { useScopeWarningDismissal } from "@/hooks/useScopeWarningDismissal";
-import { useSessionAutomation, useSessionAutomationActions } from "@/hooks/useSessionAutomation";
+import { useAbortRetry } from "@/hooks/useAbortRetry";
 import { useForkAgentEvents, type PendingBash, type SummarizationRetry } from "@/hooks/useForkAgentEvents";
 import {
   INITIAL_STREAMING_STATE,
@@ -143,8 +143,6 @@ type AgentStateResponse = {
   steeringMode?: string;
   followUpMode?: string;
 };
-
-export type { SessionAutomation } from "@/hooks/useSessionAutomation";
 
 /** Which truth a reported system prompt is (see lib/system-prompt-snapshot.ts). */
 export type SystemPromptStatus = "recorded" | "configured" | "none" | "unknown";
@@ -437,7 +435,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const pendingPromptSubmissionRef = useRef<{ dispatched: boolean; cancel: () => void } | null>(null);
   const [bashRunning, setBashRunning] = useState(false);
   const [pendingBash, setPendingBash] = useState<PendingBash | null>(null);
-  const { automation, setAutomation, syncAutomation } = useSessionAutomation();
   // Retry backoff for compaction/branch-summary regeneration (SDK 0.86
   // `summarization_retry_*`): shown next to the compact indicator so a
   // stuck-looking "Compacting…" explains itself.
@@ -636,6 +633,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     previousScrollTopRef.current = container.scrollTop;
   }, []);
 
+  // Explicit jump-to-latest attaches live follow immediately so streaming
+  // growth during the smooth scroll does not strand the viewport mid-page.
+  const resumeLiveFollow = useCallback(() => {
+    isNearBottomRef.current = true;
+    setShowScrollToBottom(false);
+    scrollToBottom("smooth");
+  }, [scrollToBottom]);
+
   // ── Render-phase session-switch bookkeeping ──
   // Save the departing session's scroll position now, while the DOM still
   // shows it: the message list is emptied in this same commit and the browser
@@ -771,8 +776,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
     setRoutedModel(state?.routedModel ?? null);
     setCacheWarming(state?.cacheWarming ?? null);
-    syncAutomation(state);
-  }, [syncAutomation]);
+  }, []);
 
   const resolveComposerDraftKey = useCallback((key: string | undefined) => {
     if (!key) return undefined;
@@ -2629,9 +2633,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [addNotice, forceStopBusy, forceStopTarget, reconcileAgentState, t]);
 
-  const { handleAbortRetry, handleSetAutomation } = useSessionAutomationActions<AgentStateResponse>({
-    sessionIdRef, setAutomation, addNotice, resync: syncLiveModel,
-  });
+  const handleAbortRetry = useAbortRetry(sessionIdRef);
 
   const handleFork = useCallback(async (entryId: string) => {
     if (bashRunningRef.current) return;
@@ -2959,7 +2961,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             type: "set_auto_compaction",
             enabled: nextEnabled,
           });
-          setAutomation((prev) => ({ ...prev, autoCompactionEnabled: nextEnabled }));
           return complete({
             handled: true,
             message: nextEnabled
@@ -3063,7 +3064,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       if (commandName === "compact") setIsCompacting(false);
     }
-  }, [activeLeafId, addNotice, reportCompactFailure, ensureNewSession, startSideChat, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onOpenSettings, onSessionForked, onSessionStatsPanelOpen, slashCommandsForMcp, setAutomation, setCompactNotice]);
+  }, [activeLeafId, addNotice, reportCompactFailure, ensureNewSession, startSideChat, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onOpenSettings, onSessionForked, onSessionStatsPanelOpen, slashCommandsForMcp, setCompactNotice]);
 
   // Let AgentSession.prompt decide atomically whether to queue against the
   // current run or start a new turn if it settled while the request was in
@@ -3771,9 +3772,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     cancelEdit: editEntryId ? cancelEdit : undefined,
     setNoticePaused: setPausedNoticeId,
     handleToolPresetChange, handleChatAccessRebuilt, handleThinkingLevelChange, handleSetDefaultModel, handleSetDefaultThinkingLevel, loadTools, loadSlashCommands, setActiveLeafId, setData, setMessages, loadContext,
-    scrollToBottom, scrollUserMsgToTop, scrollToMessage,
+    scrollToBottom, scrollUserMsgToTop, scrollToMessage, resumeLiveFollow,
     dispatch, setAgentRunning, setForkingEntryId,
-    bashRunning, pendingBash, summarizationRetry, automation, handleSetAutomation,
+    bashRunning, pendingBash, summarizationRetry,
     // Subscriptions
     handleAgentEventRef,
   };

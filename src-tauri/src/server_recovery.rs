@@ -329,6 +329,7 @@ pub(crate) fn spawn_monitor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::ServerProcess;
     use std::{
         net::{IpAddr, Ipv4Addr, TcpListener},
         process::{Command, Stdio},
@@ -369,7 +370,7 @@ mod tests {
         assert_eq!(dead.wait().unwrap().code(), Some(23));
         let mut command = node("require('node:http').createServer((req,res) => { res.writeHead(204, {'x-pi-desktop-instance':process.env.PI_DESKTOP_INSTANCE_ID}); res.end(); }).listen(Number(process.env.PORT), '127.0.0.1')");
         command.env("PORT", port.to_string());
-        let server = DesktopServer::restartable(dead, command);
+        let server = DesktopServer::restartable(ServerProcess::detached(dead), command);
         assert_eq!(
             server.restart("replacement-id").unwrap(),
             RestartResult::Started
@@ -410,11 +411,11 @@ mod tests {
     fn successful_http_probe_cannot_hide_child_exit_or_quit() {
         let mut child = node("process.exit(12)").spawn().unwrap();
         child.wait().unwrap();
-        let server = DesktopServer::running(child);
+        let server = DesktopServer::running(ServerProcess::detached(child));
         assert!(wait_ready(&server, || Ok(()), Duration::from_secs(1)).is_err());
 
         let child = node("setInterval(() => {}, 1000)").spawn().unwrap();
-        let server = DesktopServer::running(child);
+        let server = DesktopServer::running(ServerProcess::detached(child));
         let result = wait_ready(
             &server,
             || {
@@ -429,9 +430,9 @@ mod tests {
     #[test]
     fn quit_interrupts_backoff_and_readiness_instead_of_waiting_for_startup_timeout() {
         for readiness in [false, true] {
-            let server = Arc::new(DesktopServer::running(
+            let server = Arc::new(DesktopServer::running(ServerProcess::detached(
                 node("setInterval(() => {}, 1000)").spawn().unwrap(),
-            ));
+            )));
             let waiting = Arc::clone(&server);
             let start = Instant::now();
             let thread = thread::spawn(move || {

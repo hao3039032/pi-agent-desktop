@@ -2353,7 +2353,7 @@ mod install_behavior_tests {
     #[cfg(feature = "custom-protocol")]
     #[test]
     fn failed_installer_handover_recovers_but_success_and_real_quit_do_not() {
-        use crate::shell::{DesktopServer, RestartResult};
+        use crate::shell::{DesktopServer, RestartResult, ServerProcess};
         struct ResourceSentinel(Arc<AtomicBool>);
         impl tauri::Resource for ResourceSentinel {}
         impl Drop for ResourceSentinel {
@@ -2370,7 +2370,10 @@ mod install_behavior_tests {
         #[cfg(windows)]
         { use std::os::windows::process::CommandExt; command.creation_flags(crate::CREATE_NO_WINDOW); }
         let child = command.spawn().unwrap();
-        app.manage(DesktopServer::restartable(child, command));
+        app.manage(DesktopServer::restartable(
+            ServerProcess::detached(child),
+            command,
+        ));
         let server = app.state::<DesktopServer>();
 
         let failed = install_with_recovery_pause(app.handle(), || {
@@ -2424,7 +2427,9 @@ mod install_behavior_tests {
         };
 
         let pid = child.id();
-        app.manage(crate::shell::DesktopServer::running(child));
+        app.manage(crate::shell::DesktopServer::running(
+            crate::shell::ServerProcess::detached(child),
+        ));
 
         cleanup_before_update_exit(app.handle());
 

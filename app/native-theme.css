@@ -703,9 +703,19 @@
   container: settings-section / inline-size;
 }
 
+/* Stacked, the second column starts with a section whose own top margin
+   `:first-of-type` removes. */
+.settings-general-col + .settings-general-col {
+  margin-top: 30px;
+}
+
 @container settings-section (min-width: 760px) {
   .settings-general {
     max-width: none;
+  }
+
+  .settings-general-col + .settings-general-col {
+    margin-top: 0;
   }
 
   .settings-general-columns {
@@ -2473,9 +2483,34 @@ html.dark .sidebar-view-switcher-thumb {
 }
 
 .sidebar-project-tree-group {
+  position: relative;
   display: flex;
   flex-direction: column;
 }
+
+.sidebar-project-tree-row-main[draggable="true"] {
+  cursor: grab;
+}
+
+.sidebar-project-tree-group.is-dragging {
+  opacity: 0.45;
+}
+
+.sidebar-project-tree-group.drop-before::before,
+.sidebar-project-tree-group.drop-after::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 1px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.sidebar-project-tree-group.drop-before::before { top: 0; }
+.sidebar-project-tree-group.drop-after::after { bottom: 0; }
 
 .sidebar-project-tree-row {
   display: flex;
@@ -2887,7 +2922,7 @@ html.dark .sidebar-view-switcher-thumb {
 .project-picker-modal-overlay {
   position: fixed;
   inset: 0;
-  z-index: var(--z-chrome);
+  z-index: var(--z-modal);
   background: color-mix(in srgb, var(--bg) 55%, transparent);
   backdrop-filter: blur(6px);
   display: flex;
@@ -2897,9 +2932,9 @@ html.dark .sidebar-view-switcher-thumb {
 }
 
 .project-picker-modal-shell {
-  width: min(420px, 100%);
+  width: min(440px, 100%);
   max-height: min(640px, calc(100vh - 48px));
-  background: var(--bg-panel);
+  background: var(--surface-elevated);
   border: var(--hairline) solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-dialog);
@@ -2908,27 +2943,34 @@ html.dark .sidebar-view-switcher-thumb {
   flex-direction: column;
 }
 
-/* In the dialog shell the picker renders its list in normal flow (variant
-   "modal"), so the shell — not an absolutely-positioned dropdown — owns the
-   height. The shell is already the menu surface; cancel the nested .app-menu
-   surface but keep its inset and row tokens. */
-.project-picker-modal-body {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
+.project-picker-modal-overlay:focus {
+  outline: none;
 }
 
-.project-picker-modal-shell .app-menu {
-  border: none !important;
-  flex: 1 1 auto;
+.project-picker-modal-title {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 8px 8px 8px 14px;
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-body);
+  color: var(--text);
+  border-bottom: var(--hairline) solid var(--border);
+}
+
+/* The shell is the frame. Two classes, to beat the .app-menu surface below. */
+.app-menu.project-picker-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
   min-height: 0;
+  width: 100%;
+  max-width: 100%;
+  border: 0 !important;
   border-radius: 0 !important;
   background: transparent !important;
   box-shadow: none !important;
-}
-
-.project-picker-modal-shell .app-menu > :not(.project-picker-list) {
-  flex-shrink: 0;
+  animation: none !important;
 }
 .sidebar-session-list {
   padding: 0 0 6px !important;
@@ -5535,6 +5577,10 @@ html.dark {
 }
 
 .chat-window {
+  /* A percentage, not cqw: making this a query container would, in the older
+     browsers we support, also make it the containing block of the composer's
+     fixed menus and misplace them. */
+  --chat-column-padding: clamp(16px, 3%, 32px);
   background: var(--bg);
 }
 
@@ -9969,6 +10015,13 @@ html.native-desktop :is(
 }
 
 html.native-desktop :is(.app-sidebar, .app-topbar) :is(input, textarea, [contenteditable="true"]) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* The topbar's dropdown panels (system prompt, tools, session info, agents)
+   are content inside chrome: their text gets copied (#332). */
+html.native-desktop .app-topbar-panel {
   -webkit-user-select: text;
   user-select: text;
 }

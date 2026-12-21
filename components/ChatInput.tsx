@@ -57,7 +57,7 @@ import {
   type ChatTextAttachment,
 } from "@/lib/chat-attachments";
 import { SessionMentionMenu } from "./SessionMentionMenu";
-import { SessionAutomationMenu } from "./SessionAutomationMenu";
+import { SessionActionsMenu } from "./SessionActionsMenu";
 import { ChatAccessRows } from "./ChatAccessRows";
 import type { ChatAccessControls } from "@/hooks/useChatAccess";
 import { ComposerProjectChip, getProjectLabel } from "./ComposerProjectChip";
@@ -141,13 +141,6 @@ interface Props {
   /** A summarized branch switch is generating its summary (blocking; abortable). */
   branchSummaryPending?: boolean;
   onAbortBranchSummary?: () => void;
-  automation?: { autoCompactionEnabled: boolean | null; autoRetryEnabled: boolean | null; steeringMode: string | null; followUpMode: string | null };
-  onSetAutomation?: (change: {
-    autoCompaction?: boolean;
-    autoRetry?: boolean;
-    steeringMode?: "all" | "one-at-a-time";
-    followUpMode?: "all" | "one-at-a-time";
-  }) => void;
   queuedMessages?: QueuedMessages | null;
   onQueuedMessageAction?: (id: string, action: ComposerQueueAction) => Promise<void>;
   /** Previous prompts (text only) — the composer restores their images too. */
@@ -868,7 +861,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   onCompact, onAbortCompaction, isCompacting, compactError, compactNotice, compactResult, summarizationRetry, toolPreset, onToolPresetChange,
   thinkingLevel, isAutoThinkingSelection = false, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
   savedDefaultThinkingLevel, onSetDefaultThinkingLevel,
-  retryInfo, onAbortRetry, routedModel, branchSummaryPending = false, onAbortBranchSummary, automation, onSetAutomation, queuedMessages, onQueuedMessageAction, inputHistory = [], onRecallQueue,
+  retryInfo, onAbortRetry, routedModel, branchSummaryPending = false, onAbortBranchSummary, queuedMessages, onQueuedMessageAction, inputHistory = [], onRecallQueue,
   slashCommands, slashCommandsLoading, onLoadSlashCommands,
   extensionUiOpen = false, extensionUiWaiting = false,
   onBuiltinCommand,
@@ -2125,7 +2118,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       compact,
       itemTypes: items.map((item) => item.type),
       text,
-      html,
       desktop: isTauriDesktop(),
     });
     if (route === "image-items") {
@@ -2140,8 +2132,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     // WebKitGTK (Linux) delivers an empty clipboardData.items list on paste
     // even when the clipboard holds an image (WebKit bug 320303). Fall back to
     // the Tauri clipboard-manager readImage() only in the desktop shell, and
-    // only when the browser gave us neither items nor text: WebKitGTK also
-    // reports empty items for text another process wrote (#294).
+    // only when the browser gave us no plain text: WebKitGTK also reports empty
+    // items for text another process wrote (#294).
     if (route === "native-image") {
       e.preventDefault();
       void readClipboardImageFileNative()
@@ -2349,10 +2341,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     : t(`chat.toolPresetName.${rawToolPresetLabel}`);
   // One chip for reasoning + tools: the level always, the preset only when it
   // departs from settings.json ("configured" is the unremarkable default).
-  // The session menu (gear) holds the automation switches once a wrapper
-  // reports them, and manual compaction whenever it can start.
-  const automationKnown = Boolean(onSetAutomation && automation && (automation.autoCompactionEnabled !== null || automation.autoRetryEnabled !== null || automation.steeringMode !== null));
-  const canCompactNow = Boolean(onCompact && !isStreaming && !isCompacting);
   const runSettingsLabel = [
     onThinkingLevelChange ? thinkingDisplayLabel : null,
     chatOnly ? t(chatUnlocked ? "chat.chatUnlocked" : "chat.chatWorkspace") : null,
@@ -2376,6 +2364,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   useMenuNavigation(toolDropdownOpen, toolDropdownRef, () => setToolDropdownOpen(false));
   useMenuNavigation(thinkingDropdownOpen, thinkingDropdownRef, () => setThinkingDropdownOpen(false));
   useMenuNavigation(projectDropdownOpen, projectDropdownRef, () => setProjectDropdownOpen(false));
+  useMenuNavigation(automationDropdownOpen, automationDropdownRef, () => setAutomationDropdownOpen(false));
   useEffect(() => {
     const handler = (e: MouseEvent) => {
       if (toolDropdownRef.current && !toolDropdownRef.current.contains(e.target as Node)) setToolDropdownOpen(false);
@@ -2416,7 +2405,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         margin: 0,
         border: 0,
         background: "transparent",
-        padding: compact ? 0 : "0 16px 8px",
+        padding: compact ? 0 : "0 var(--chat-column-padding, 16px) 8px",
         opacity: builtinCommandPending ? 0.5 : 1,
         transition: "opacity var(--dur-base) var(--ease-native)",
       }}
@@ -3537,15 +3526,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               </div>
             )}
 
-            {(automationKnown || canCompactNow) && (
-              <SessionAutomationMenu
+            {onCompact && !isStreaming && !isCompacting && (
+              <SessionActionsMenu
                 menuRef={automationDropdownRef}
                 open={automationDropdownOpen}
                 onOpenChange={setAutomationDropdownOpen}
-                alignLeft={isMobile}
-                automation={automationKnown ? automation : undefined}
-                onSetAutomation={onSetAutomation}
-                onCompact={canCompactNow ? onCompact : undefined}
+                onCompact={onCompact}
               />
             )}
 
