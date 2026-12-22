@@ -12,8 +12,10 @@ interface TelemetryState {
 
 /**
  * Settings › General › Privacy: "Send error reports and usage data" (lib/telemetry/).
- * On by default. When DO_NOT_TRACK, PI_WEB_TELEMETRY=0 or CI turns it off for
- * this machine the switch shows off and cannot be turned on here.
+ * Off by default in this fork, and the switch renders off until the server has
+ * answered, so it never shows on for a machine where nothing is recorded. When
+ * DO_NOT_TRACK, PI_WEB_TELEMETRY=0 or CI turns it off for this machine the
+ * switch shows off and cannot be turned on here.
  */
 export function TelemetrySettingsSection() {
   const { t } = useI18n();
@@ -70,7 +72,7 @@ export function TelemetrySettingsSection() {
             <span id={hintId} className="artifacts-setting-hint">{hint}</span>
           </span>
           <ConfigSwitch
-            checked={state?.enabled ?? true}
+            checked={state?.enabled ?? false}
             disabled={forcedOff}
             loading={state === null && !failed ? true : saving}
             label={t("settings.telemetry")}

@@ -1,9 +1,20 @@
 import { getPiWebSettingsPath, readStored, updatePiWebSettings } from "../artifact-settings";
 
 /**
- * Settings › General › "Send error reports and usage data". On by default;
- * README and README.zh-CN list exactly what is sent. The environment can turn
- * it off for a machine or a test run and then wins over the stored switch.
+ * Settings › General › "Send error reports and usage data". Off by default in
+ * this fork (LW): a person turns it on themselves, and until then nothing is
+ * recorded and nothing is sent — not a count, not an error, and no request to
+ * the receiver (lib/telemetry/store.ts checks this before every record,
+ * lib/telemetry/uploader.ts before every upload, the page's reporter before
+ * every post). Upstream ships it on by default. An unreadable settings file
+ * keeps it off.
+ *
+ * What the reports never carry, switch on or off: chat prompts and replies,
+ * conversations, file contents, project names, model names, keys. The module
+ * reads no session or transcript code (lib/telemetry/lw-guarantees.test.mjs
+ * pins its import surface and record shapes); README and README.zh-CN list
+ * exactly what is sent. The environment can turn it off for a machine or a
+ * test run and then wins over the stored switch.
  */
 
 export type TelemetryForcedOffReason = "do-not-track" | "env" | "ci" | "test";
@@ -21,12 +32,12 @@ export function telemetryForcedOffReason(env: NodeJS.ProcessEnv = process.env): 
   return null;
 }
 
-/** The stored switch alone; an unreadable settings file keeps the default (on). */
+/** The stored switch alone: on only where `telemetry: true` was stored; an unreadable settings file keeps it off. */
 export function readTelemetrySwitch(settingsPath = getPiWebSettingsPath()): boolean {
   try {
-    return readStored(settingsPath).telemetry !== false;
+    return readStored(settingsPath).telemetry === true;
   } catch {
-    return true;
+    return false;
   }
 }
 

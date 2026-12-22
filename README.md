@@ -111,7 +111,7 @@ npm run dev
 
 ## Error Reports And Usage Data
 
-To fix problems in upcoming releases, the app sends sanitized error reports, together with anonymous counts of which features were used. It is on by default and can be turned off in **Settings › General › Privacy › Send error reports and usage data**.
+To fix problems in upcoming releases, the app can send sanitized error reports, together with anonymous counts of which features were used. **This build (LW) has it off by default**: nothing is recorded and nothing is sent until you turn it on in **Settings › General › Privacy › Send error reports and usage data**, and turning it off deletes what is waiting.
 
 What is sent, at most once per day per finished day, to `https://pi-telemetry.348580.xyz`:
 
@@ -119,7 +119,7 @@ What is sent, at most once per day per finished day, to `https://pi-telemetry.34
 - **Feature counts** per day, such as `cmd.prompt: 12`, `session.new.project: 2`, `page.tasks: 1` or `settings.mcp: 1`.
 - A random install ID (generated on this computer, not tied to any account or device serial), the app version, the OS and CPU architecture, and whether it is the desktop app or a web server.
 
-Never sent: conversations, prompts, replies, file names or contents, project names, model names, API keys, or your IP address (the receiver does not store it).
+**Never sent, with the switch on or off: your chat prompts and replies**, conversations, file names or contents, project names, model names, API keys, or your IP address (the receiver does not store it). This is not only a policy: the telemetry module (`lib/telemetry/`) imports no session or transcript code, a feature count can only be a plain identifier plus a number, and an error report keeps just the first line of an exception's message — and no exception this app raises contains a prompt or a reply (`lib/telemetry/lw-guarantees.test.mjs` pins each of these).
 
 Waiting reports are kept in `~/.pi/agent/pi-web/telemetry.json` (14 days at most). Turning the switch off deletes them. Setting `DO_NOT_TRACK=1` or `PI_WEB_TELEMETRY=0` in the environment turns it off for that machine; it is also off under `CI`.
 

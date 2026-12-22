@@ -403,7 +403,7 @@ export const forkZhCNLocale = withForkMessages(zhCNLocale, {
     "settings.autoTitleFailed": "无法读取或保存此设置。",
     "settings.privacy": "隐私",
     "settings.telemetry": "发送错误报告与使用情况",
-    "settings.telemetryHint": "自动发送脱敏后的错误信息，帮助我们在后续版本中修复问题；同时附带匿名的功能使用次数，用于判断修复优先级。不包含对话内容、文件、路径或密钥。",
+    "settings.telemetryHint": "本构建默认关闭：打开前不记录也不发送任何数据。打开后，会自动发送经过清洗的错误信息，帮助我们在后续版本中修复问题，并附匿名的功能使用次数以判断修复优先级。绝不发送聊天提示词和回复、对话内容、文件名或文件内容、项目名、模型名、API 密钥或 IP 地址。",
     "settings.telemetryFailed": "无法读取或保存此设置。",
     "settings.telemetryForcedOff": "已由本机的 DO_NOT_TRACK、PI_WEB_TELEMETRY=0 或 CI 环境变量关闭。",
     "preview.errorTitle": "页面运行出错",

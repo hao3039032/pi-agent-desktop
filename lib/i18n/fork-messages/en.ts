@@ -400,7 +400,7 @@ export const forkEnLocale = withForkMessages(enLocale, {
     "settings.autoTitleFailed": "Could not read or save this setting.",
     "settings.privacy": "Privacy",
     "settings.telemetry": "Send error reports and usage data",
-    "settings.telemetryHint": "Automatically sends sanitized error details so we can fix them in upcoming releases, along with anonymous feature usage counts to prioritize fixes. Never includes conversations, files, paths or keys.",
+    "settings.telemetryHint": "Off by default in this build: nothing is recorded or sent until you turn it on. When on, it sends sanitized error details so we can fix them in upcoming releases, along with anonymous feature usage counts to prioritize fixes. It never sends your chat prompts or replies, conversations, file names or contents, project names, model names, API keys or your IP address.",
     "settings.telemetryFailed": "Could not read or save this setting.",
     "settings.telemetryForcedOff": "Turned off on this computer by DO_NOT_TRACK, PI_WEB_TELEMETRY=0 or CI.",
     "preview.errorTitle": "The page hit an error",
