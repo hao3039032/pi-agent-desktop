@@ -438,6 +438,16 @@ test("every workflow step that compiles the app embeds the updater public key", 
   );
 });
 
+test("the desktop shell links only one direct windows-sys crate", async () => {
+  // cfg(windows) and cfg(target_os = "windows") both match on the runner.
+  // Two different direct versions under the same name cause rustc E0464;
+  // transitive versions used by other packages are fine.
+  const lock = await readText(join(root, "src-tauri", "Cargo.lock"), "utf8");
+  const shell = lock.split("[[package]]").find((pkg) => pkg.includes('name = "pi-agent-desktop"'));
+  assert.ok(shell);
+  assert.equal(shell.match(/^ "windows-sys(?: [^"]+)?",$/gm)?.length, 1);
+});
+
 test("the Tauri crates stay on the npm packages' major/minor", async () => {
   // `tauri build` aborts six minutes into every platform of a signed release
   // with "Found version mismatched Tauri packages" when a `tauri-plugin-*`
