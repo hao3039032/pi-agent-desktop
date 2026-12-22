@@ -14,6 +14,7 @@ import { withSessionWriterLock } from "./session-writer-lock";
 import { cwdMissingError } from "./missing-cwd";
 import { createProjectCommandBashOperations } from "./project-command-env";
 import { createAppModelRuntime } from "./app-model-runtime";
+import { COUNTED_COMMAND_TYPES } from "./telemetry/allow-list";
 import { recordUsage } from "./telemetry/store";
 import { invalidateModelsCache } from "./models-cache";
 import { invalidateModelRuntimeWithExtensions } from "./model-runtime";
@@ -565,16 +566,6 @@ function isCompactionInProgressError(error: unknown): boolean {
 // AgentSessionWrapper
 // Wraps AgentSession with the same interface the rest of the app expects
 // ============================================================================
-
-/**
- * Commands a person chose to run, counted per day for "Send error reports and
- * usage data" (lib/telemetry/). Status reads and dialog plumbing are left out.
- */
-const COUNTED_COMMAND_TYPES = new Set([
-  "prompt", "steer", "follow_up", "abort", "bash", "compact", "fork", "fork_branch", "clone",
-  "navigate_tree", "set_model", "set_thinking_level", "set_tools", "set_session_name", "reload",
-  "set_auto_compaction", "set_auto_retry",
-]);
 
 export class AgentSessionWrapper {
   // A Set, not an array: an SSE stream unsubscribes from inside emit() when it

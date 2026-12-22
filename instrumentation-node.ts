@@ -5,7 +5,7 @@ import { initializeNetworkProxy } from "@/lib/network-proxy";
 import { closeAllAgentEventStreams } from "@/lib/agent-event-stream";
 import { restartRelayFromConfig } from "@/lib/relay/runtime";
 import { applyCodemodeWorkerDefault } from "@/lib/codemode-workers";
-import { recordErrorValue, recordUsage } from "@/lib/telemetry/store";
+import { clearTelemetryFromOlderBuilds, recordErrorValue, recordUsage } from "@/lib/telemetry/store";
 import { startTelemetryUploader, stopTelemetryForShutdown } from "@/lib/telemetry/uploader";
 
 export async function registerNodeInstrumentation(): Promise<void> {
@@ -64,6 +64,9 @@ export async function registerNodeInstrumentation(): Promise<void> {
   // The monitor only observes a crash; it never changes whether the process exits.
   // An unhandled rejection is only listened to when something else already
   // handles them, since a first listener would turn Node's crash into a log line.
+  // A report file left by an older build kept message lines and stack frames: it is
+  // rewritten without them now, switch on or off (lib/telemetry/store.ts).
+  clearTelemetryFromOlderBuilds();
   recordUsage("app.start");
   process.on("uncaughtExceptionMonitor", (error) => recordErrorValue("server", error, "uncaught"));
   if (process.listenerCount("unhandledRejection") > 0) {

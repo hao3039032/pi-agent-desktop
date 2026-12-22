@@ -1,35 +1,46 @@
 /**
  * The page's side of "Send error reports and usage data". Feature counts and
  * uncaught errors go to this app's own server (`/api/telemetry/client`), never
- * straight to the internet: the server scrubs and keeps them, and it is the one
- * that knows whether the switch is on.
+ * straight to the internet: the server keeps them, and it is the one that knows
+ * whether the switch is on.
+ *
+ * In this fork (LW) the page side stays off until `/api/telemetry/settings`
+ * answers an explicit `true`: nothing is queued and nothing is posted before
+ * that, nor when the answer never comes, and an answer that arrives late never
+ * overrides the switch a person just changed on this page. What it posts is
+ * only what lib/telemetry/allow-list.ts names: a listed counter with a number,
+ * and an uncaught error's class. No message, cause or stack leaves the page,
+ * so a prompt or a reply that ended up in an exception does not either.
  */
 
-import { describeErrorValue } from "./error-value";
+import { errorKindOf } from "./error-value";
+import { isPageUsageName } from "./allow-list";
 
 const FLUSH_DELAY_MS = 30_000;
 const MAX_ERRORS_PER_PAGE = 20;
 
 let pendingUsage: Record<string, number> = {};
-let pendingErrors: Array<{ kind: string; message: string; stack?: string; where?: string }> = [];
+let pendingErrors: string[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
-let enabled: boolean | null = null;
+let enabled = false;
+/** Bumped by every answer about the switch; an answer to an earlier question is ignored. */
+let switchEpoch = 0;
 let errorsSent = 0;
 let countedOpen = false;
 const seenErrors = new Set<string>();
 
-function send(keepalive: boolean): void {
+function post(keepalive: boolean): void {
   if (flushTimer) {
     clearTimeout(flushTimer);
     flushTimer = null;
   }
-  if (enabled === false) {
+  if (!enabled) {
     pendingUsage = {};
     pendingErrors = [];
     return;
   }
   if (Object.keys(pendingUsage).length === 0 && pendingErrors.length === 0) return;
-  const body = JSON.stringify({ usage: pendingUsage, errors: pendingErrors });
+  const body = JSON.stringify({ usage: pendingUsage, errors: pendingErrors.map((kind) => ({ kind })) });
   pendingUsage = {};
   pendingErrors = [];
   void fetch("/api/telemetry/client", {
@@ -42,26 +53,45 @@ function send(keepalive: boolean): void {
 
 function schedule(): void {
   if (flushTimer || typeof window === "undefined") return;
-  flushTimer = setTimeout(() => send(false), FLUSH_DELAY_MS);
+  flushTimer = setTimeout(() => post(false), FLUSH_DELAY_MS);
 }
 
-/** Counts one use of a page feature (`page.tasks`, `settings.mcp`, …). */
+/** Counts one use of a listed page feature (`page.tasks`, `settings.mcp`, …); another name is not counted. */
 export function trackUsage(name: string): void {
-  if (enabled === false || typeof window === "undefined") return;
+  if (!enabled || typeof window === "undefined" || !isPageUsageName(name)) return;
   pendingUsage[name] = (pendingUsage[name] ?? 0) + 1;
   schedule();
 }
 
-function reportError(kind: string, message: string, stack: string | undefined, where: string): void {
-  if (enabled === false || errorsSent >= MAX_ERRORS_PER_PAGE) return;
-  const key = `${kind}:${message}`;
-  if (seenErrors.has(key)) return;
-  seenErrors.add(key);
+function reportError(value: unknown): void {
+  if (!enabled || errorsSent >= MAX_ERRORS_PER_PAGE) return;
+  const kind = errorKindOf(value);
+  if (seenErrors.has(kind)) return;
+  seenErrors.add(kind);
   errorsSent += 1;
-  pendingErrors.push({ kind, message, stack, where });
+  pendingErrors.push(kind);
   // An error may be followed by the page going away: send it soon.
   if (flushTimer) clearTimeout(flushTimer);
-  flushTimer = setTimeout(() => send(false), 2_000);
+  flushTimer = setTimeout(() => post(false), 2_000);
+}
+
+/** What the server says about the switch stands from now on; off drops what was queued, on counts the open. */
+function applySwitch(value: boolean): void {
+  switchEpoch += 1;
+  enabled = value;
+  if (!value) {
+    post(false);
+    return;
+  }
+  if (!countedOpen) {
+    countedOpen = true;
+    trackUsage("app.open");
+  }
+}
+
+/** Settings switch changed on this page: stop (and drop what is queued) or resume. */
+export function setTelemetryEnabledOnPage(value: boolean): void {
+  applySwitch(value);
 }
 
 /** Called once by components/TelemetryReporter.tsx. Returns the cleanup. */
@@ -70,42 +100,38 @@ export function installTelemetryReporter(): () => void {
   // browser's own password dialog over the login form. Signing in loads a new page.
   if (window.location.pathname === "/login") return () => {};
   let cancelled = false;
+  const asked = switchEpoch;
   void fetch("/api/telemetry/settings")
     .then((response) => (response.ok ? response.json() : null))
     .then((data: { enabled?: unknown } | null) => {
-      if (cancelled) return;
-      enabled = data?.enabled === true;
-      if (!enabled) send(false);
+      // The switch was changed on this page since the question was asked: that stands.
+      if (cancelled || switchEpoch !== asked) return;
+      applySwitch(data?.enabled === true);
     })
-    .catch(() => {});
+    .catch(() => {
+      if (!cancelled && switchEpoch === asked) applySwitch(false);
+    });
 
   const onError = (event: ErrorEvent) => {
     // A cross-origin script or an extension: nothing to act on.
     if (!event.error && (!event.message || event.message === "Script error.")) return;
     if (typeof event.message === "string" && event.message.startsWith("ResizeObserver loop")) return;
-    const { kind, message, stack } = describeErrorValue(event.error ?? event.message);
-    reportError(kind, message, stack, `page ${window.location.pathname}`);
+    reportError(event.error ?? event.message);
   };
   const onRejection = (event: PromiseRejectionEvent) => {
-    const { kind, message, stack } = describeErrorValue(event.reason);
     // Aborted fetches are how the app cancels work, not failures.
-    if (kind === "AbortError") return;
-    reportError(kind, message, stack, `page ${window.location.pathname}`);
+    if (errorKindOf(event.reason) === "AbortError") return;
+    reportError(event.reason);
   };
   const onVisibility = () => {
-    if (document.visibilityState === "hidden") send(true);
+    if (document.visibilityState === "hidden") post(true);
   };
-  const onPageHide = () => send(true);
+  const onPageHide = () => post(true);
 
   window.addEventListener("error", onError);
   window.addEventListener("unhandledrejection", onRejection);
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("pagehide", onPageHide);
-  // Once per page load, even when a development remount installs the reporter twice.
-  if (!countedOpen) {
-    countedOpen = true;
-    trackUsage("app.open");
-  }
 
   return () => {
     cancelled = true;
@@ -114,10 +140,4 @@ export function installTelemetryReporter(): () => void {
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("pagehide", onPageHide);
   };
-}
-
-/** Settings switch changed on this page: stop (and drop what is queued) or resume. */
-export function setTelemetryEnabledOnPage(value: boolean): void {
-  enabled = value;
-  if (!value) send(false);
 }

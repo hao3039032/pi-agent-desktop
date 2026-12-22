@@ -9,6 +9,7 @@ import {
   pruneDays,
   removeTelemetryDays,
   telemetryEnabledNow,
+  toReportDay,
   type TelemetryDay,
 } from "./store";
 
@@ -25,6 +26,12 @@ const FIRST_SEND_DELAY_MS = 60_000;
 const SEND_INTERVAL_MS = 60 * 60_000;
 const SEND_TIMEOUT_MS = 15_000;
 
+/**
+ * What leaves the computer, and all that does: the report's own fields are
+ * fixed, and each day is what lib/telemetry/store.ts's toReportDay keeps of
+ * it (listed counters; errors as a listed class at a listed place). The
+ * receiver (telemetry-server/) accepts this shape unchanged.
+ */
 export interface TelemetryReport {
   schema: number;
   installId: string;
@@ -53,7 +60,7 @@ export function buildTelemetryReport(today: string, env: NodeJS.ProcessEnv = pro
   const file = loadTelemetryFile();
   pruneDays(file);
   const days = finishedDays(file, today)
-    .map((day) => ({ day, ...file.days[day] }))
+    .map((day) => ({ day, ...toReportDay(file.days[day]) }))
     .filter((day) => Object.keys(day.usage).length > 0 || day.errors.length > 0);
   if (days.length === 0) return null;
   return {

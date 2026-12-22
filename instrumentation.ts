@@ -11,7 +11,9 @@ export async function register(): Promise<void> {
 }
 
 // Settings › General › "Send error reports and usage data": an error a route or
-// page did not catch is counted (scrubbed first) in lib/telemetry/store.ts.
+// page did not catch is counted in lib/telemetry/store.ts, under its class and
+// the kind of route only ("route", "render", "action", "middleware"): neither
+// the error's message nor the route pattern nor the request path is kept.
 export async function onRequestError(
   error: unknown,
   _request: { path: string; method: string },
@@ -20,8 +22,7 @@ export async function onRequestError(
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   try {
     const { recordErrorValue } = await import("./lib/telemetry/store");
-    const where = [context?.routeType, context?.routePath].filter(Boolean).join(" ");
-    recordErrorValue("server", error, where || undefined);
+    recordErrorValue("server", error, context?.routeType);
   } catch {
     // Reporting never raises.
   }

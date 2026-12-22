@@ -311,7 +311,7 @@ export const forkZhTWLocale = withForkMessages(zhTWLocale, {
     "settings.autoTitleFailed": "無法讀取或儲存此設定。",
     "settings.privacy": "隱私",
     "settings.telemetry": "傳送錯誤報告與使用情況",
-    "settings.telemetryHint": "本建置預設關閉：開啟前不記錄也不傳送任何資料。開啟後，會自動傳送經過清洗的錯誤資訊，協助我們在後續版本修復問題，並附上匿名的功能使用次數以判斷修復優先順序。絕不傳送聊天提示詞和回覆、對話內容、檔案名稱或內容、專案名稱、模型名稱、API 金鑰或 IP 位址。",
+    "settings.telemetryHint": "本建置預設關閉：開啟前不記錄也不傳送任何資料。開啟後傳送計數（各功能的使用次數；各類標準錯誤在固定位置的發生次數），以及隨機安裝 ID、應用程式版本、作業系統與架構、日期和時間。絕不傳送錯誤訊息、例外原因或呼叫堆疊，也不傳送聊天提示詞和回覆、對話內容、檔案名稱或內容、專案名稱、模型名稱或 API 金鑰。報告裡不含 IP 位址。",
     "settings.telemetryFailed": "無法讀取或儲存此設定。",
     "settings.telemetryForcedOff": "已由本機的 DO_NOT_TRACK、PI_WEB_TELEMETRY=0 或 CI 環境變數關閉。",
     "preview.errorTitle": "頁面執行出錯",

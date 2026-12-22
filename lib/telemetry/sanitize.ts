@@ -1,9 +1,13 @@
 /**
- * Scrubbing for error reports (Settings › General › "Send error reports and
- * usage data"). Everything an error report carries passes through here on this
- * computer before it is stored or sent: conversations, file contents, project
- * paths, user names, query strings and anything that looks like a credential
- * must never leave it. When in doubt a token is replaced, not kept.
+ * Scrubbing for free text: conversations, file contents, project paths, user
+ * names, query strings and anything that looks like a credential. When in
+ * doubt a token is replaced, not kept.
+ *
+ * In this fork (LW) an error report (Settings › General › "Send error reports
+ * and usage data") carries no text at all: lib/telemetry/allow-list.ts is the
+ * whole of what a report may hold, so nothing on the report path passes
+ * through here any more. The scrubbers stay, with their tests, for parity
+ * with upstream, which keeps scrubbed message lines and stack frames.
  */
 
 import { isIP } from "node:net";

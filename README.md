@@ -111,17 +111,17 @@ npm run dev
 
 ## Error Reports And Usage Data
 
-To fix problems in upcoming releases, the app can send sanitized error reports, together with anonymous counts of which features were used. **This build (LW) has it off by default**: nothing is recorded and nothing is sent until you turn it on in **Settings › General › Privacy › Send error reports and usage data**, and turning it off deletes what is waiting.
+To fix problems in upcoming releases, the app can send error counts, together with anonymous counts of which features were used. **This build (LW) has it off by default**: nothing is recorded and nothing is sent until you turn it on in **Settings › General › Privacy › Send error reports and usage data**, and turning it off deletes what is waiting.
 
-What is sent, at most once per day per finished day, to `https://pi-telemetry.348580.xyz`:
+What is sent, at most once per day per finished day, to `https://pi-telemetry.348580.xyz`, is fixed lists and numbers, nothing else:
 
-- **Errors** the app did not catch, on the server and in the page: error type, the first line of the message, stack frames, where it happened (a route pattern or page name), and how often and when (first and last time) it occurred that day. Paths are cut to the app's own files (`node_modules/…`, `.next/…`, `<app>/…`); every other path, the home directory, URL queries, email addresses and anything that looks like a key or token is replaced before the report is stored.
-- **Feature counts** per day, such as `cmd.prompt: 12`, `session.new.project: 2`, `page.tasks: 1` or `settings.mcp: 1`.
+- **Errors** the app did not catch, on the server and in the page: which standard error class it was (`TypeError`, `RangeError`, …; any other class counts as `Error`), where it happened as one of a few fixed places (`route`, `render`, `uncaught`, `page`, …), and how often and when (first and last time) it occurred that day. Not the message, not its cause, not the stack, not the route or the path.
+- **Feature counts** per day, such as `cmd.prompt: 12`, `session.new.project: 2`, `ui.page.tasks: 1` or `ui.settings.mcp: 1`, each a name from a fixed list.
 - A random install ID (generated on this computer, not tied to any account or device serial), the app version, the OS and CPU architecture, and whether it is the desktop app or a web server.
 
-**Never sent, with the switch on or off: your chat prompts and replies**, conversations, file names or contents, project names, model names, API keys, or your IP address (the receiver does not store it). This is not only a policy: the telemetry module (`lib/telemetry/`) imports no session or transcript code, a feature count can only be a plain identifier plus a number, and an error report keeps just the first line of an exception's message — and no exception this app raises contains a prompt or a reply (`lib/telemetry/lw-guarantees.test.mjs` pins each of these).
+**Never sent, with the switch on or off: your chat prompts and replies**, conversations, file names or contents, project names, model names, API keys or error messages. The report has no IP address in it (a receiver's network layer sees any connection's address; this one does not log it). This is not only a policy: a report can only hold the names on those lists (`lib/telemetry/allow-list.ts`), the same filter applies when a report file is read back and when a request is built, and the telemetry module (`lib/telemetry/`) imports no session or transcript code. `lib/telemetry/lw-guarantees.test.mjs`, `store.test.mjs`, `uploader.test.mjs` and `client.test.mjs` run the app's own reporting paths with prompt-like text and check that none of it reaches a record, the file or a request.
 
-Waiting reports are kept in `~/.pi/agent/pi-web/telemetry.json` (14 days at most). Turning the switch off deletes them. Setting `DO_NOT_TRACK=1` or `PI_WEB_TELEMETRY=0` in the environment turns it off for that machine; it is also off under `CI`.
+A report file left by an older build, which kept error messages, is cleared on the first start (the install ID stays). Waiting reports are kept in `~/.pi/agent/pi-web/telemetry.json` (14 days at most). Setting `DO_NOT_TRACK=1` or `PI_WEB_TELEMETRY=0` in the environment turns it off for that machine; it is also off under `CI`.
 
 ## Local Development
 

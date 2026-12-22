@@ -9,12 +9,14 @@ import { getPiWebSettingsPath, readStored, updatePiWebSettings } from "../artifa
  * every post). Upstream ships it on by default. An unreadable settings file
  * keeps it off.
  *
- * What the reports never carry, switch on or off: chat prompts and replies,
- * conversations, file contents, project names, model names, keys. The module
- * reads no session or transcript code (lib/telemetry/lw-guarantees.test.mjs
- * pins its import surface and record shapes); README and README.zh-CN list
- * exactly what is sent. The environment can turn it off for a machine or a
- * test run and then wins over the stored switch.
+ * What the reports carry is fixed by lib/telemetry/allow-list.ts: counts of
+ * listed features, and errors as a listed class at a listed place. No message,
+ * cause, stack, path, route or any other text is stored or sent, switch on or
+ * off, so chat prompts and replies cannot be in one; the module reads no
+ * session or transcript code (lib/telemetry/lw-guarantees.test.mjs pins its
+ * import surface, and lib/telemetry/ reports only what passes the lists).
+ * README and README.zh-CN list exactly what is sent. The environment can turn
+ * it off for a machine or a test run and then wins over the stored switch.
  */
 
 export type TelemetryForcedOffReason = "do-not-track" | "env" | "ci" | "test";
@@ -30,6 +32,18 @@ export function telemetryForcedOffReason(env: NodeJS.ProcessEnv = process.env): 
   // write to the real agent directory.
   if (env.NODE_TEST_CONTEXT) return "test";
   return null;
+}
+
+/**
+ * A test run or CI, judged on its own and not through telemetryForcedOffReason():
+ * whichever of the two applies, such a run must not touch the report file in
+ * a real agent directory, even when DO_NOT_TRACK or PI_WEB_TELEMETRY is set as
+ * well and would be named first.
+ */
+export function isTestOrCiRun(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.NODE_TEST_CONTEXT) return true;
+  const ci = env.CI?.trim().toLowerCase();
+  return Boolean(ci && ci !== "0" && ci !== "false");
 }
 
 /** The stored switch alone: on only where `telemetry: true` was stored; an unreadable settings file keeps it off. */
