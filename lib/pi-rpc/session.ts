@@ -749,7 +749,8 @@ export class RpcAgentSession {
    * Fold one delta-only wire `message_update` into the streaming message
    * (docs/json.md "Reconstruct streaming messages"): text/thinking deltas
    * append, *_end blocks replace with the authoritative content, toolcall_end
-   * replaces with the complete ToolCall; message_end replaces the message.
+   * replaces with the complete ToolCall; message_end clears the streaming
+   * message (the complete one is a transcript entry, not a streaming view).
    */
   private applyStreamingDelta(record: PiRpcRecord): void {
     const current = this.streamingMessage as ({ content?: unknown } & Record<string, unknown>) | undefined;
@@ -880,8 +881,12 @@ export class RpcAgentSession {
         break;
       }
       case "message_end":
+        // Like pi-agent-core: the message is complete, so nothing streams until
+        // the next message_start. Keeping the finished assistant message here
+        // re-sent it as a frozen ghost bubble on every reconnect during the tool
+        // call it had just requested (a run stays isStreaming until it settles).
+        this.streamingMessage = undefined;
         if ((record.message as { role?: string } | undefined)?.role === "assistant") {
-          this.streamingMessage = record.message as PiAgentMessage;
           const content = (record.message as { content?: unknown }).content;
           this.state.messageCount += 1;
           const text = typeof content === "string"
@@ -893,6 +898,10 @@ export class RpcAgentSession {
         } else if ((record.message as { role?: string } | undefined)?.role === "user") {
           this.state.messageCount += 1;
         }
+        break;
+      case "agent_end":
+        // The run's last loop event; the agent_settled that follows resets the rest.
+        this.streamingMessage = undefined;
         break;
       case "compaction_start":
         this.state.isCompacting = true;

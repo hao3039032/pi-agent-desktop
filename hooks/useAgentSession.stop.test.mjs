@@ -21,6 +21,7 @@ function harness() {
   const state = { pending: false, notices: [], forced: null, sends: 0, settled: 0, reconciles: 0 };
   const globals = {
     sessionIdRef: { current: 's1' }, sessionGenerationRef: { current: 1 }, stopRequestRef: { current: null }, bashRunningRef: { current: false }, pendingPromptSubmissionRef: { current: null },
+    streamLifecycleVersionRef: { current: 0 },
     endedSessionRef: { current: null }, onSessionEnded() {}, eventConnectionRef: { current: null }, deleteSessionViewSnapshot() {},
     // Stop hands pi's recalled queue texts back to the composer (opts.chatInputRef).
     opts: {}, setQueuedMessages() {},

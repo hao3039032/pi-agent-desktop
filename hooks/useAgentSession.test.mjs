@@ -891,6 +891,7 @@ test("the session load has a deadline and re-seeds a run already streaming", () 
   assert.match(loadSource, /const \{ res, payload \} = await fetchWithRetry\(`\/api\/sessions\/\$\{encodeURIComponent\(sid\)\}\?\$\{params\}`, \{\s*timeoutMs: SESSION_READ_TIMEOUT_MS,\s*retryTimeoutMs: SESSION_READ_TIMEOUT_MS,[\s\S]{0,120}?shouldRetry: isCurrent,/);
   assert.doesNotMatch(loadSource, /await fetch\(`\/api\/sessions\/\$\{encodeURIComponent\(sid\)\}\?/);
   // Opening a session mid-run (or refreshing the page) must show the partial
-  // output the wrapper holds in memory, not an empty bubble until the next delta.
-  assert.match(loadSource, /if \(agentState\.running && liveState\?\.isStreaming\) \{\s*seedStreamingSnapshot\(liveState\.streamingMessage\);/);
+  // output the wrapper holds in memory, not an empty bubble until the next delta,
+  // unless the SSE stream already advanced past the state read.
+  assert.match(loadSource, /if \(agentState\.running && liveState\?\.isStreaming && streamLifecycleVersionRef\.current === lifecycleVersion\) \{\s*seedStreamingSnapshot\(liveState\.streamingMessage\);/);
 });

@@ -57,9 +57,11 @@ function harness() {
     compactResult: null,
     liveThinkingLevel: null,
     loadedSessions: [],
+    activeToolResults: new Map(),
   };
   const bashRunningRef = { current: true };
   const agentRunningRef = { current: false };
+  const streamLifecycleVersionRef = { current: 0 };
   let compactFailure;
   const sessionIdRef = { current: "s1" };
   const setSummarizationRetry = (v) => { state.summarizationRetry = v; };
@@ -79,14 +81,22 @@ function harness() {
   });
   const handler = handleAgentEvent.runInNewContext({
     handleForkAgentEvent: forkHandler,
+    streamLifecycleVersionRef,
     dispatch() {},
     cancelEventStreamGrace() {},
     sdkAgentActiveRef: { current: false },
+    rpcPromptPendingRef: { current: false },
     endedSessionRef: { current: null },
+    sessionGenerationRef: { current: 1 },
+    promptRunIdRef: { current: 1 },
+    pendingScrollToUserRef: { current: false },
+    isNearBottomRef: { current: false },
+    liveFollowFrameRef: { current: null },
+    runStatsRef: { current: null },
     bashRunningRef,
     agentRunningRef,
     sessionIdRef,
-    setAgentRunning() {}, setAgentPhase() {}, setRetryInfo() {},
+    setAgentRunning() {}, setAgentPhase() {}, setRetryInfo() {}, setMessages() {},
     setIsCompacting(v) { state.isCompacting = v; },
     setCompactError(v) { state.compactError = v; },
     setCompactNotice(v) { state.compactNotice = v; },
@@ -94,11 +104,13 @@ function harness() {
     get reportCompactFailure() { return compactFailure; },
     setQueuedMessages() {},
     setExtensionDialog() {},
-    setActiveToolResults() {},
+    setActiveToolResults(updater) {
+      state.activeToolResults = typeof updater === "function" ? updater(state.activeToolResults) : updater;
+    },
     setLiveModel() {},
     setLiveThinkingLevel(v) { state.liveThinkingLevel = v; },
     setSummarizationRetry,
-    setContextUsage() {}, setSystemPrompt() {}, setExtensionStatuses() {}, setExtensionWidgets() {},
+    setContextUsage() {}, setSystemPrompt() {}, setSystemPromptStatus() {}, setExtensionStatuses() {}, setExtensionWidgets() {},
     scrollToBottom() {},
     notifyPromptStage() {},
     settleUiStage() {},
@@ -108,10 +120,20 @@ function harness() {
     addNotice() {},
     loadSession,
     handleExtensionUiRequest() {},
+    readConnectedRunActivity: () => ({ busy: false, runActive: false, promptActive: false, streaming: false, promptPending: false, compacting: false, bash: false, known: false }),
+    isSystemMessageEvent: () => false,
+    isNestedToolExecutionEvent: (e) => Boolean(e?.parentToolCallId),
+    normalizeToolCalls: (m) => m,
+    CODEMODE_TOOL_NAME: "codemode",
+    getCodemodeProgress: () => null,
+    getToolExecutionProgress: () => null,
+    mergeQueuedMessages: (prev, next) => next ?? prev,
     normalizeQueuedMessages: (v) => v,
     readCompactResult: (result, reason) => ({ reason, result }),
     asConcreteThinkingLevel: (v) => v,
-    Date,
+    encodeURIComponent,
+    fetch: async () => ({ json: async () => ({}) }),
+    Map, Set, Date,
     console,
     window: undefined, document: undefined,
   });
@@ -121,7 +143,7 @@ function harness() {
     setCompactNotice(v) { state.compactNotice = v; },
     setCompactResult(v) { state.compactResult = v; },
   });
-  return { handler, state, bashRunningRef, agentRunningRef };
+  return { handler, state, bashRunningRef, agentRunningRef, streamLifecycleVersionRef };
 }
 
 test("bash_execution_update accumulates live output into the pending bash bubble", () => {
@@ -211,4 +233,43 @@ test("legacy auto_compaction_* events are no longer handled", () => {
   const src = readFileSync(new URL("./useAgentSession.ts", import.meta.url), "utf8");
   assert.doesNotMatch(src, /case "auto_compaction_start"/);
   assert.doesNotMatch(src, /case "auto_compaction_end"/);
+});
+
+test("stream lifecycle events strictly advance streamLifecycleVersionRef", () => {
+  const { handler, agentRunningRef, streamLifecycleVersionRef } = harness();
+  agentRunningRef.current = true;
+  let prev = streamLifecycleVersionRef.current;
+  const events = [
+    { type: "connected", sessionId: "s1" },
+    { type: "message_start", message: { role: "assistant", content: [] } },
+    { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "hi" } },
+    { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "hi" }] } },
+    { type: "tool_execution_start", toolCallId: "call-1", toolName: "codemode" },
+    { type: "agent_end" },
+  ];
+  for (const event of events) {
+    handler(event);
+    assert.ok(
+      streamLifecycleVersionRef.current > prev,
+      `${event.type} must advance streamLifecycleVersionRef`,
+    );
+    prev = streamLifecycleVersionRef.current;
+  }
+});
+
+test("tool_execution_update marks live activeToolResults entries isPartial and tool_execution_end clears them", () => {
+  const { handler, state } = harness();
+  for (const [id, name, partialResult] of [
+    ["call-cm", "codemode", { content: [], details: { calls: [{ id: "call-cm/1", name: "read", status: "running" }] } }],
+    ["call-bash", "bash", { content: [{ type: "text", text: "running tests..." }] }],
+  ]) {
+    handler({ type: "tool_execution_update", toolCallId: id, toolName: name, partialResult });
+    const entry = state.activeToolResults.get(id);
+    assert.ok(entry, `${name} partial result should be stored`);
+    assert.equal(entry.isPartial, true, `${name} partial result must carry isPartial: true`);
+    assert.equal(entry.toolName, name);
+
+    handler({ type: "tool_execution_end", toolCallId: id, toolName: name });
+    assert.equal(state.activeToolResults.has(id), false, `${name} entry should clear on tool_execution_end`);
+  }
 });

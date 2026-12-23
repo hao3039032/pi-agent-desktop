@@ -46,6 +46,7 @@ import { HIDDEN_PAGE_GRACE_MS } from "@/hooks/usePageHidden";
 import { AGENT_EVENT_HEARTBEAT_MS, isNestedToolExecutionEvent, isSystemMessageEvent } from "@/lib/agent-event-wire";
 import { getToolExecutionProgress } from "@/lib/tool-execution-progress";
 import { CODEMODE_TOOL_NAME, getCodemodeProgress } from "@/lib/codemode-view";
+import { runStatePhase } from "@/lib/chat-phase-label";
 import { updateExtensionWidgets } from "@/lib/extension-widgets";
 import { createShownNotices, extensionErrorMessage } from "@/lib/startup-issues";
 import { bareMcpOpensSettings } from "@/lib/mcp-command";
@@ -478,6 +479,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [compactResult, setCompactResult] = useState<CompactResultInfo | null>(null);
   const { compactNotice, setCompactNotice, reportCompactFailure } = useCompactNotice({ compactError, setCompactError, setCompactResult });
   const [agentPhase, setAgentPhase] = useState<AgentPhase>(null);
+  // Moves on every stream event that changes what a state read could seed, so
+  // a reconciliation or session-state load requested before one never seeds the
+  // snapshot of before it.
+  const streamLifecycleVersionRef = useRef(0);
   const [promptAnchorActive, setPromptAnchorActive] = useState(false);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [slashCommands, setSlashCommands] = useState<SlashCommandInfo[]>([]);
@@ -675,6 +680,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     pendingPromptSubmissionRef.current = null;
     setPromptPreparing(false);
     promptRunIdRef.current += 1;
+    streamLifecycleVersionRef.current += 1;
     stopRequestRef.current = null;
     setStopPending(false);
     setForceStopTarget(null);
@@ -1007,6 +1013,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!includeState) return null;
 
       try {
+        // Capture the stream's position before the state read: if SSE advances
+        // while this request is in flight, its snapshot describes an older moment.
+        const lifecycleVersion = streamLifecycleVersionRef.current;
         const agentState = await fetchWithDeadline(
           `/api/sessions/${encodeURIComponent(sid)}/state`, 15_000, { signal: controller.signal },
           async (res) => {
@@ -1028,7 +1037,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         } else if (!agentState.running) {
           setQueuedMessages({ steering: [], followUp: [] });
         }
-        if (agentState.running && liveState?.isStreaming) {
+        if (agentState.running && liveState?.isStreaming && streamLifecycleVersionRef.current === lifecycleVersion) {
           seedStreamingSnapshot(liveState.streamingMessage);
         }
         return agentState;
@@ -1650,7 +1659,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           rpcPromptPendingRef.current = activity.promptPending;
           agentRunningRef.current = true;
           setAgentRunning(true);
-          setAgentPhase(activity.runActive ? { kind: "waiting_model" } : { kind: "running_command" });
+          setAgentPhase((prev) => runStatePhase(prev, activity.runActive));
           return;
         }
 
@@ -1764,6 +1773,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (!agentRunningRef.current || sessionIdRef.current !== sid || promptPreparingRef.current !== null) return;
     const sessionGeneration = sessionGenerationRef.current;
     const runId = promptRunIdRef.current;
+    // The stream's position when this read was requested. A reply that crosses a
+    // stream event (message_end, a tool start, ...) describes a moment the page
+    // has moved past: its snapshot would re-show a finished reply as streaming.
+    const lifecycleVersion = streamLifecycleVersionRef.current;
     try {
       const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
       if (!res.ok) return;
@@ -1791,7 +1804,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (activity.busy && state) {
         sdkAgentActiveRef.current = activity.runActive;
         rpcPromptPendingRef.current = activity.promptPending;
-        if (activity.streaming) seedStreamingSnapshot(state.streamingMessage);
+        // Seed only a snapshot the stream has not moved past: a state read
+        // requested before message_end or tool_execution_start would otherwise
+        // re-show a finished reply as a frozen streaming bubble.
+        if (activity.streaming && streamLifecycleVersionRef.current === lifecycleVersion) {
+          seedStreamingSnapshot(state.streamingMessage);
+        }
         return;
       }
       if (!agentRunningRef.current) return;
@@ -1921,6 +1939,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         return;
       }
       case "connected": {
+        // A new stream: everything a state read requested before it described is older.
+        streamLifecycleVersionRef.current += 1;
         dispatch({ type: "end" });
         if (Array.isArray(event.pendingExtensionUiIds)) {
           // The server replays what it still holds right after this event.
@@ -1961,6 +1981,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // One logical prompt can emit multiple agent_end events before retrying,
         // compacting, or continuing messages queued by extension handlers.
         // Keep the stream open until prompt_done/agent_settled and the idle grace.
+        streamLifecycleVersionRef.current += 1;
         if (!agentRunningRef.current) break;
         setAgentPhase(null);
         setRetryInfo(null);
@@ -2079,6 +2100,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (event.type === "message_start") {
           const msg = event.message as AgentMessage | undefined;
           if (msg?.role === "user") break;
+          // Stream content moved: a state read requested before this event holds
+          // an older snapshot, which must not be seeded over this one.
+          streamLifecycleVersionRef.current += 1;
           if (msg?.role === "assistant") {
             dispatch({ type: "snapshot", message: msg });
             if (msg.content.length > 0) setAgentPhase(null);
@@ -2088,6 +2112,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         } else {
           const delta = event.assistantMessageEvent as ClientAssistantMessageEvent | undefined;
           if (delta) {
+            streamLifecycleVersionRef.current += 1;
             dispatch({ type: "delta", event: delta });
             if (delta.type !== "toolcall_start" && delta.type !== "toolcall_delta") {
               setAgentPhase(null);
@@ -2122,6 +2147,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         if (isSystemMessageEvent(event)) break;
         const completed = event.message as AgentMessage | undefined;
+        // The message is complete from here on: a snapshot read before this
+        // event would duplicate it as a frozen streaming bubble.
+        streamLifecycleVersionRef.current += 1;
         if (completed && completed.role === "user") {
           // Delivered steering/follow-up messages surface here as user
           // messages. The run's initial prompt also emits one, but handleSend
@@ -2152,6 +2180,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // parent's card; listed here it would show as a top-level running tool,
         // and a call cut off by its script can end after the parent did.
         if (isNestedToolExecutionEvent(event)) break;
+        // The run is now in its tool phase: nothing streams until the next
+        // message, and a state read requested before this event must not seed
+        // the reply that requested the tool over the tool card.
+        streamLifecycleVersionRef.current += 1;
         if (runStatsRef.current) runStatsRef.current.toolCalls += 1;
         const id = event.toolCallId as string;
         const name = event.toolName as string;
@@ -2177,6 +2209,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               toolCallId: id,
               toolName: name,
               content,
+              // Progress so far, not the tool's answer: the card keeps its
+              // running label until tool_execution_end or the result message.
+              isPartial: true,
               isError: partialResult?.isError,
               details: partialResult?.details,
             });
@@ -3391,7 +3426,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         rpcPromptPendingRef.current = activity.promptPending;
         agentRunningRef.current = true;
         setAgentRunning(true);
-        setAgentPhase(activity.runActive ? { kind: "waiting_model" } : { kind: "running_command" });
+        // A tool the stream replayed as running outranks the coarse state read
+        // (runStatePhase): the state only says the run is active.
+        setAgentPhase((prev) => runStatePhase(prev, activity.runActive));
         dispatch({ type: "resume" });
         // A prompt still being admitted, before pi's run starts: settle by polling as well as by
         // the stream, as before.

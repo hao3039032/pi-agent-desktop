@@ -112,7 +112,8 @@ export function summarizeToolSteps(messages: readonly AgentMessage[], toolResult
       lastCall = call;
       counts.set(call.toolName, (counts.get(call.toolName) ?? 0) + 1);
       const result = toolResults?.get(call.toolCallId);
-      if (!result) { pending += 1; continue; }
+      // A progress snapshot (isPartial) is still a call in flight.
+      if (!result || result.isPartial) { pending += 1; continue; }
       if (result.timestamp && assistant.timestamp && result.timestamp > assistant.timestamp) {
         seconds += (result.timestamp - assistant.timestamp) / 1000;
         timed = true;

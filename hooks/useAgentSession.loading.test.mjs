@@ -10,20 +10,29 @@ const source = readFileSync(new URL('./useAgentSession.ts', import.meta.url), 'u
 const callback = source.slice(source.indexOf('  const loadSession = useCallback'), source.indexOf('  const loadContext = useCallback'));
 const deferred = () => Promise.withResolvers();
 function harness({ cached = false } = {}) {
-  const state = { loading: !cached, data: cached ? { sessionId: 'A' } : null, messages: cached ? ['history'] : [], error: null, phase: 'ready', stale: cached };
-  const requests = [], timers = new Map(); let timerId = 0;
+  const state = { loading: !cached, data: cached ? { sessionId: 'A' } : null, messages: cached ? ['history'] : [], error: null, phase: 'ready', stale: cached, seeded: [] };
+  const requests = [], stateRequests = [], timers = new Map(); let timerId = 0;
+  const stateRequestWaiters = [];
   const ref = (current) => ({ current });
   const env = {
-    AbortController, URLSearchParams, Map, console,
+    AbortController, URLSearchParams, Map, console, encodeURIComponent,
     useCallback: fn => fn,
     loadFlightsRef: ref(new Map()), sessionReadAbortRef: ref(null), sessionLoadIdRef: ref(0),
     sessionGenerationRef: ref(0), sessionIdRef: ref('A'), sessionHookMountedRef: ref(true), promptRunIdRef: ref(0),
+    streamLifecycleVersionRef: ref(0),
     dataRef: ref(state.data), messagesRef: ref(state.messages), entryIdsRef: ref([]),
     modelSwitchPendingRef: ref(false), sessionToolsPinnedRef: ref(false),
     chatWorkspace: false, CONFIGURED_TOOL_PRESET: 'configured',
     SESSION_READ_TIMEOUT_MS: 65000, SESSION_READ_SLOW_MS: 8000, readSessionResponse,
     setTimeout(fn) { const id = ++timerId; timers.set(id, fn); return id; }, clearTimeout(id) { timers.delete(id); },
     fetchWithRetry(url, options) { const d = deferred(); requests.push({ ...d, url, options }); return d.promise; },
+    fetchWithDeadline(url, timeoutMs, init, read) {
+      const d = deferred();
+      const req = { ...d, url, timeoutMs, init, read };
+      stateRequests.push(req);
+      while (stateRequestWaiters.length) stateRequestWaiters.shift()(req);
+      return d.promise;
+    },
     setLoading(value) { state.loading = value; }, setError(value) { state.error = value; },
     setSessionLoadPhase(value) { state.phase = typeof value === 'function' ? value(state.phase) : value; },
     setSessionViewStale(value) { state.stale = value; },
@@ -32,14 +41,20 @@ function harness({ cached = false } = {}) {
     getSessionViewSnapshot: () => null, deleteSessionViewSnapshot() {}, setSessionViewSnapshot() {},
     setActiveLeafId() {}, setEntryIds() {}, setHistoryCursor() {}, setHasEarlierMessages() {},
     setCurrentModelOverride() {}, setCurrentThinkingOverride() {}, setToolPresetState() {},
-    syncLiveModel() {}, seedStreamingSnapshot() {},
+    setContextUsage() {}, setSystemPrompt() {}, setSystemPromptStatus() {},
+    setExtensionStatuses() {}, setExtensionWidgets() {}, setQueuedMessages() {},
+    mergeQueuedMessages: (previous, incoming) => incoming ?? previous,
+    syncLiveModel() {}, seedStreamingSnapshot(message) { state.seeded.push(message); return true; },
   };
   const context = vm.createContext(env);
   vm.runInContext(stripTypeScriptTypes(`${callback}\nglobalThis.load = loadSession;`), context);
   const success = (index = requests.length - 1) => requests[index].resolve({ res: { ok: true, status: 200 }, payload: {
     sessionId: env.sessionIdRef.current, context: { messages: ['fresh'], entryIds: ['e1'], hasMore: false, thinkingLevel: 'off' }, leafId: 'e1',
   } });
-  return { state, requests, timers, env, load: context.load, success };
+  const nextStateRequest = () => stateRequests.length > 0
+    ? Promise.resolve(stateRequests[stateRequests.length - 1])
+    : new Promise((resolve) => stateRequestWaiters.push(resolve));
+  return { state, requests, stateRequests, nextStateRequest, timers, env, load: context.load, success };
 }
 
 test('cold open progresses to slow/retrying then friendly failure; manual retry clears failure immediately', async () => {
@@ -127,4 +142,27 @@ test('a new prompt keeps its optimistic messages instead of applying an older hi
   h.state.messages = ['optimistic'];
   h.success(); await load;
   assert.deepEqual(h.state.messages, ['optimistic']);
+});
+
+test('includeState seeds the streaming snapshot when the stream has not moved past the state read', async () => {
+  const h = harness();
+  const partial = { role: 'assistant', content: [{ type: 'text', text: 'Half an ans' }] };
+  const load = h.load('A', false, true);
+  h.success();
+  const stateReq = await h.nextStateRequest();
+  stateReq.resolve({ running: true, state: { isStreaming: true, streamingMessage: partial } });
+  await load;
+  assert.deepEqual(h.state.seeded, [partial]);
+});
+
+test('includeState skips seeding when the stream advances while /state is in flight', async () => {
+  const h = harness();
+  const partial = { role: 'assistant', content: [{ type: 'text', text: 'Half an ans' }] };
+  const load = h.load('A', false, true);
+  h.success();
+  const stateReq = await h.nextStateRequest();
+  h.env.streamLifecycleVersionRef.current += 1;
+  stateReq.resolve({ running: true, state: { isStreaming: true, streamingMessage: partial } });
+  await load;
+  assert.deepEqual(h.state.seeded, []);
 });

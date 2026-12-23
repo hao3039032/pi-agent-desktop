@@ -61,6 +61,7 @@ function harness({ sdkAgentActive = false, promptPending = true } = {}) {
     endedSessionRef: { current: null },
     sessionGenerationRef: { current: 0 },
     runStatsRef: { current: null },
+    streamLifecycleVersionRef: { current: 0 },
     takeRunStats,
   };
   const handler = handleAgentEvent.runInNewContext({

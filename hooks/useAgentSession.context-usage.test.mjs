@@ -43,6 +43,7 @@ function harness({ response, stats, pending } = {}) {
     promptPreparingRef: { current: null },
     sdkAgentActiveRef: { current: false },
     rpcPromptPendingRef: { current: false },
+    streamLifecycleVersionRef: { current: 0 },
   };
   const globals = {
     ...refs,
@@ -212,4 +213,21 @@ test("reconciling with a run that is streaming seeds its partial message", async
   const idle = harness({ response: { running: true, state: { isStreaming: false, streamingMessage: partial } } });
   await idle.reconcile("session-a");
   assert.deepEqual(idle.state.seeded, []);
+});
+
+test("a read requested before a stream lifecycle event does not seed its older snapshot", async () => {
+  // The reported bug: this poll was in flight while the SSE stream moved on
+  // (e.g. message_end or tool_execution_start); its reply then re-seeded the
+  // earlier partial and drew a frozen ghost bubble beside the tool card.
+  const partial = { role: "assistant", content: [{ type: "text", text: "Half an ans" }] };
+  const pending = deferred();
+  const h = harness({ pending: pending.promise });
+  const poll = h.reconcile("session-a");
+  h.streamLifecycleVersionRef.current += 1;
+  pending.resolve({ running: true, state: { isStreaming: true, streamingMessage: partial, contextUsage: newUsage } });
+  await poll;
+  assert.deepEqual(h.state.seeded, [], "the snapshot from before the stream moved is not seeded");
+  // The read still carries everything else it learned.
+  assert.equal(h.state.contextUsage, newUsage);
+  assert.equal(h.state.finished, 0);
 });

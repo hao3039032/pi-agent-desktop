@@ -1116,12 +1116,15 @@ function BlockView({ block, searchTarget, toolResults, isStreaming, toolsPending
     const tc = block as ToolCallContent;
     const result = toolResults?.get(tc.toolCallId);
     const duration = toolCallDurations?.get(tc.toolCallId);
-    // No paired result while the run goes on: the tool is waiting or executing
+    // A tool_execution_update snapshot (isPartial) is progress, not the answer:
+    // only the tool's result message counts as the call being answered.
+    const hasFinalResult = Boolean(result && !result.isPartial);
+    // No final result while the run goes on: the tool is waiting or executing
     // (parallel tools outlive the assistant message). Once the run is over, a
     // missing result means it was interrupted — render that honestly instead
     // of the success styling.
-    const pending = !result && (isStreaming || toolsPending);
-    return <ToolCallBlock block={tc} result={result} duration={duration} onOpenSession={onOpenSession} pending={pending} aborted={!result && !pending} />;
+    const pending = !hasFinalResult && (isStreaming || toolsPending);
+    return <ToolCallBlock block={tc} result={result} duration={duration} onOpenSession={onOpenSession} pending={pending} aborted={!hasFinalResult && !pending} />;
   }
   return null;
 }
@@ -1275,8 +1278,9 @@ function ToolCallBlock({ block, result, duration, pending, aborted, defaultExpan
   // still incomplete JSON and keeps the generic view.
   const codemodeCode = block.toolName === CODEMODE_TOOL_NAME && !isStreamingInput ? codemodeScript(block.input) : null;
   const codemode = codemodeCode === null ? null : { code: codemodeCode, ...codemodeCalls(result?.details) };
-  // A running script's progress snapshot has calls but no content yet.
-  const codemodeRunning = codemode !== null && result !== undefined && result.content.length === 0;
+  // A running script's progress snapshot has calls but no content yet; a
+  // partial one (isPartial) is progress whatever its content.
+  const codemodeRunning = codemode !== null && result !== undefined && (Boolean(result.isPartial) || result.content.length === 0);
 
   // Flat arguments as rows instead of a JSON blob, unless the card has a view of
   // its own (a write's file text, codemode, an applied patch). See `lib/tool-fields.ts`.

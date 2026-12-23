@@ -48,8 +48,10 @@ test("an extension's new turn cannot revive a previous aborted tool while parall
 test("interrupted tool calls render a cancelled marker instead of success styling", () => {
   // No paired result once the run is over ⇒ aborted; while the run goes on
   // (streaming, or parallel tools outliving their assistant message) ⇒ pending.
-  assert.match(messageSource, /const pending = !result && \(isStreaming \|\| toolsPending\);/);
-  assert.match(messageSource, /aborted=\{!result && !pending\}/);
+  // A tool_execution_update snapshot (isPartial) is progress, not a result.
+  assert.match(messageSource, /const hasFinalResult = Boolean\(result && !result\.isPartial\);/);
+  assert.match(messageSource, /const pending = !hasFinalResult && \(isStreaming \|\| toolsPending\);/);
+  assert.match(messageSource, /aborted=\{!hasFinalResult && !pending\}/);
   assert.match(messageSource, /t\("chat\.toolCancelled"\)/);
   assert.match(messageSource, /t\("chat\.toolRunning"\)/);
   assert.match(messageSource, /prev\.toolsPending === next\.toolsPending/);

@@ -90,6 +90,12 @@ export interface ToolResultMessage {
   toolCallId: string;
   toolName?: string;
   content: (TextContent | ImageContent)[];
+  /**
+   * Live progress of a tool still executing (a `tool_execution_update` snapshot
+   * the page keeps under its call), never the tool's final answer: the card
+   * stays "Running" and no result styling applies until the result arrives.
+   */
+  isPartial?: boolean;
   isError?: boolean;
   details?: unknown;
   timestamp?: number;

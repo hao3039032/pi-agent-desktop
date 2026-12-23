@@ -692,13 +692,13 @@ function codemodeCall(toolCallId, code) {
   return { type: "toolCall", toolCallId, toolName: "codemode", input: { code } };
 }
 
-function renderCodemode(block, result) {
+function renderCodemode(block, result, props = {}) {
   return renderMessage({
     role: "assistant",
     provider: "anthropic",
     model: "claude-test",
     content: [block],
-  }, { toolResults: new Map(result ? [[block.toolCallId, result]] : []) });
+  }, { toolResults: new Map(result ? [[block.toolCallId, result]] : []), ...props });
 }
 
 const CODEMODE_SCRIPT = "// @options: {\"timeoutMs\": 5000}\nconst files = await tools.ls({ path: \".\" });\nreturn files.length;";
@@ -789,6 +789,60 @@ test("shows a running script's calls without an empty output", (t) => {
   assert.match(text, /200 earlier calls not shown/);
   assert.match(html, /aria-label="Running"/);
   assert.doesNotMatch(text, /No output/i);
+});
+
+test("a tool's live progress keeps its card running until its result arrives", (t) => {
+  // tool_execution_update publishes what a shell has printed so far under its
+  // call (isPartial). That is not the tool's answer: the card keeps its running
+  // label, and only the result message completes it.
+  const block = { type: "toolCall", toolCallId: "call-bash-partial", toolName: "bash", input: { command: "npm test" } };
+  setToolCallExpanded(block.toolCallId, false);
+  t.after(() => setToolCallExpanded(block.toolCallId, false));
+  const partial = {
+    role: "toolResult", toolCallId: block.toolCallId, toolName: "bash", isPartial: true,
+    content: [{ type: "text", text: "> npm test\n" }],
+  };
+  const results = new Map([[block.toolCallId, partial]]);
+  const pending = renderMessage({ role: "assistant", content: [block], stopReason: "toolUse" }, { toolResults: results, toolsPending: true });
+  assert.match(pending, /title="running"/);
+  assert.doesNotMatch(pending, /title="cancelled"/);
+  // The same while the step that made the call is itself still streaming.
+  const streaming = renderMessage({ role: "assistant", content: [block], stopReason: "toolUse" }, { toolResults: results, isStreaming: true });
+  assert.match(streaming, /title="running"/);
+  assert.doesNotMatch(streaming, /title="cancelled"/);
+
+  // No result once the run is over: the call was interrupted, as before.
+  const over = renderMessage({ role: "assistant", content: [block], stopReason: "aborted" }, { toolResults: results });
+  assert.match(over, /title="cancelled"/);
+  assert.doesNotMatch(over, /title="running"/);
+
+  // The result message completes the card.
+  const final = { role: "toolResult", toolCallId: block.toolCallId, toolName: "bash", content: [{ type: "text", text: "done" }] };
+  const done = renderMessage({ role: "assistant", content: [block], stopReason: "toolUse" }, { toolResults: new Map([[block.toolCallId, final]]), toolsPending: true });
+  assert.doesNotMatch(done, /title="running"/);
+  assert.doesNotMatch(done, /title="cancelled"/);
+});
+
+test("a running script's partial snapshot is progress, whatever content it carries", (t) => {
+  const block = codemodeCall("call-codemode-partial", "await tools.read({ path: \"a\" })");
+  setToolCallExpanded(block.toolCallId, true);
+  t.after(() => setToolCallExpanded(block.toolCallId, false));
+  const html = renderCodemode(block, {
+    role: "toolResult",
+    toolCallId: block.toolCallId,
+    isPartial: true,
+    content: [{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\npartial stdout" }],
+    details: {
+      calls: [{ id: "call-codemode-partial/1", name: "read", args: "{\"path\":\"a\"}", status: "running" }],
+    },
+  }, { isStreaming: true });
+  const text = textOf(html);
+  assert.match(text, /1 call/);
+  assert.doesNotMatch(text, /Wall time/, "a progress snapshot's content is not the script's output");
+  assert.doesNotMatch(text, /partial stdout/, "a progress snapshot's body is not rendered as completed script output");
+  assert.doesNotMatch(text, /no output/i);
+  assert.match(html, /title="running"/);
+  assert.doesNotMatch(html, /title="cancelled"/);
 });
 
 test("a codemode call with no script or streaming input falls back to a plain body", (t) => {
